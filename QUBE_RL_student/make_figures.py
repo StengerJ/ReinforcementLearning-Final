@@ -25,7 +25,7 @@ COLORS = {'ddpg': '#257de0', 'sac': '#f47230', 'lqr': '#00b894', 'zero': '#f2a60
 NAMES = {'zero': 'Zero', 'random': 'Random', 'lqr': 'LQR', 'ddpg': 'DDPG', 'sac': 'SAC',
          'sac_theta0.5': r'SAC ($\theta$ weight 0.5)'}
 CONDITIONS = [('main', 'Nominal reset, 30 seeds'), ('clip10', r'Nominal reset, $\pm$10 V clip'),
-              ('catch', 'Catch-box starts'), ('ablation', r'Reward ablation ($\theta$ weight)')]
+              ('catch', 'Catch-box starts'), ('handover', 'Swing-up hand-over states'), ('ablation', r'Reward ablation ($\theta$ weight)')]
 TEXT2 = '#666666'
 
 plt.rcParams.update({'font.size': 8, 'axes.spines.top': False, 'axes.spines.right': False,

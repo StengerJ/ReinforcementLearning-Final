@@ -3,6 +3,7 @@
     python evaluate.py --controllers zero random lqr ddpg sac --seeds 100-129 --out results/main
     python evaluate.py --controllers lqr ddpg sac --clip10 --out results/clip10
     python evaluate.py --controllers lqr ddpg sac --catch 30 --out results/catch
+    python evaluate.py --controllers lqr ddpg sac --handover 30 --out results/handover
 
 Every controller sees the same initial conditions and duration. Learned
 policies run in deterministic mode (no exploration noise). Writes
@@ -17,7 +18,7 @@ import pandas as pd
 
 from qube_sim import legacy_lqr, wrap
 from rl.envs import VoltageClip, make_env
-from rl.handover import CATCH_BOX, restore_snapshot, sample_catch_state
+from rl.handover import CATCH_BOX, generate_bank, restore_snapshot, sample_catch_state
 from rl.pure_policy import PurePolicy
 
 MODEL_DIR = Path(__file__).resolve().parent / 'models'
@@ -43,11 +44,34 @@ def catch_states(n, seed=CATCH_SEED):
     return np.array([sample_catch_state(rng, CATCH_BOX)[0] for _ in range(n)])
 
 
+HANDOVER_DEG = 20.0   # the client's catch angle
+
+
+def handover_states(n, seed=CATCH_SEED, catch_deg=HANDOVER_DEG):
+    """States where the energy swing-up first enters the hand-over window.
+
+    The arm angle is wrapped to [-pi, pi), as the hardware client does before
+    calling the policy. Returns a list of (x, memory, obs) snapshots.
+    """
+    bank = generate_bank(n, seed, catch_deg)
+    snaps = []
+    for x, memory, obs in zip(bank['x'], bank['memory'], bank['obs']):
+        x, memory, obs = x.copy(), memory.copy(), obs.copy()
+        shift = wrap(obs[0]) - obs[0]
+        x[0] += shift
+        memory[0][0] += shift
+        obs[0] += shift
+        snaps.append((x, memory, obs))
+    return snaps
+
+
 def rollout(controller, seed, clip10=False, start=None, duration=None):
     core = make_env(**({'duration': duration} if duration else {}))
     env = VoltageClip(core, 10.0) if clip10 else core
     if start is None:
         obs, _ = core.reset(seed=seed)
+    elif isinstance(start, tuple):          # full snapshot (x, estimator memory, obs)
+        obs = restore_snapshot(core, *start)
     else:
         x = np.asarray(start, float)
         obs = restore_snapshot(core, x, np.array([[x[0], x[2]], [x[1], x[3]]]), x.copy())
@@ -94,14 +118,18 @@ def main(argv=None):
     ap.add_argument('--seeds', default='100-129')
     ap.add_argument('--clip10', action='store_true', help='emulate the hardware +/-10 V clip')
     ap.add_argument('--catch', type=int, default=0, help='start from N fixed catch-box states instead')
+    ap.add_argument('--handover', type=int, default=0,
+                    help='start from N simulated swing-up hand-over states instead')
     ap.add_argument('--duration', type=float, default=None)
     ap.add_argument('--out', type=Path, required=True)
     args = ap.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     seeds = parse_seeds(args.seeds)
-    starts = catch_states(args.catch) if args.catch else [None] * len(seeds)
+    starts = [None] * len(seeds)
     if args.catch:
-        seeds = list(range(args.catch))
+        starts, seeds = list(catch_states(args.catch)), list(range(args.catch))
+    elif args.handover:
+        starts, seeds = handover_states(args.handover), list(range(args.handover))
     records = []
     for spec in args.controllers:
         label, _, path = spec.partition('=')

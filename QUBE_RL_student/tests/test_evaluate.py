@@ -50,3 +50,19 @@ def test_rollout_from_catch_state_starts_there():
     x = catch_states(1)[0]
     traj = rollout(make_controller('zero'), seed=0, start=x, duration=0.01)
     assert np.allclose([traj['theta'][0], traj['alpha'][0]], [x[0], x[2]])
+
+
+def test_handover_states_are_swingup_arrivals_with_wrapped_arm():
+    from evaluate import handover_states
+    snaps = handover_states(3, seed=5)
+    assert len(snaps) == 3
+    for x, memory, obs in snaps:
+        assert abs(x[0]) <= np.pi and abs(obs[0]) <= np.pi       # arm angle wrapped like the client does
+        assert abs(obs[2]) < np.radians(20.0)                     # inside the 20 deg hand-over window
+
+
+def test_rollout_from_handover_snapshot_starts_there():
+    from evaluate import handover_states
+    x, memory, obs = handover_states(1, seed=5)[0]
+    traj = rollout(make_controller('zero'), seed=0, start=(x, memory, obs), duration=0.01)
+    assert np.allclose([traj['theta'][0], traj['alpha_dot'][0]], [obs[0], obs[3]])
