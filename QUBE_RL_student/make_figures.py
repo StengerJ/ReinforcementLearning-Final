@@ -1,7 +1,7 @@
-"""Build the report figures and the metrics table from runs/ and results/.
+"""Build the report figures and the metrics table from results/ (committed).
 
     python make_figures.py                     # defaults below
-    python make_figures.py --runs runs --results results \
+    python make_figures.py --runs results/training --results results \
         --figures ../report/figures --tables ../report/tables
 
 Each figure is drawn only if its inputs exist; the names written are printed
@@ -192,7 +192,8 @@ def metrics_table(frames):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--runs', type=Path, default=HERE / 'runs')
+    ap.add_argument('--runs', type=Path, default=HERE / 'results' / 'training',
+                    help='eval_log.csv per run (results/training is the committed archive of runs/)')
     ap.add_argument('--results', type=Path, default=HERE / 'results')
     ap.add_argument('--figures', type=Path, default=HERE.parent / 'report' / 'figures')
     ap.add_argument('--tables', type=Path, default=HERE.parent / 'report' / 'tables')

@@ -126,11 +126,14 @@ Two learned balance controllers, chosen with a flag: `--algo ddpg` or `--algo sa
 |---|---|
 | `rl/` | Agents (`ddpg.py`, `sac.py`), replay buffer, catch-box training resets, actor export, stdlib policy, swing-up/balance mode logic |
 | `train.py` | Train one agent: `python train.py --algo sac --seed 0 --steps 300000 --action-repeat 10 --out runs/sac_s0` |
-| `launch_training.sh` | All 9 runs used in the report (DDPG, SAC, SAC with theta weight 0.5; seeds 0-2) |
+| `launch_training.sh` | The 9 main runs in the report (DDPG, SAC, SAC with theta weight 0.5; seeds 0-2) |
+| `launch_wide.sh` | Design revision 2: the 6 wide catch-box runs |
 | `evaluate.py` | Deterministic fixed-seed evaluation against zero / random / LQR (`--seeds 100-129`, `--clip10`, `--catch 30`) |
 | `swingup_sim.py` | Simulation-only end-to-end run: energy swing-up, hand-over, learned balance |
 | `compare_hardware.py` | Overlay a hardware CSV from `student_client.py` on a simulated replay |
-| `make_figures.py` | Report figures (`../report/figures`) and `../report/tables/metrics.tex` |
+| `make_figures.py` | Report figures (`../report/figures`) and `../report/tables/metrics.tex`, from committed `results/` |
+| `results/` | Evaluation metrics per condition, selection data, and `results/training/` (eval logs and configs of every run) |
+| `models/` | The deployed actors: DDPG seed 1 and SAC seed 1 |
 | `export_client.py` | Copy the stdlib policy, mode logic and actor JSON next to the root `student_client.py` |
 
 Training needs `pip install -r requirements-train.txt`. The deployed policy

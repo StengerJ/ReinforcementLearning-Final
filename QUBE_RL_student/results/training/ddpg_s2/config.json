@@ -1,0 +1,46 @@
+{
+  "algo": "ddpg",
+  "seed": 2,
+  "steps": 300000,
+  "out": "runs\\ddpg_s2",
+  "gamma": 0.999,
+  "tau": 0.005,
+  "lr": 0.0003,
+  "batch": 256,
+  "buffer": 1000000,
+  "warmup": 10000,
+  "noise_std": 0.1,
+  "action_repeat": 10,
+  "theta_weight": 0.05,
+  "p_catch": 0.5,
+  "p_clip": 0.5,
+  "catch_box": [
+    1.5,
+    3.0,
+    0.35,
+    3.0
+  ],
+  "eval_every": 25000,
+  "eval_episodes": 5,
+  "eval_duration": 10.0,
+  "device": "cpu",
+  "threads": 1,
+  "torch": "2.11.0+cu128",
+  "numpy": "2.4.1",
+  "git_sha": "828fada2df25123136b0bc0d281dec982cab0a77",
+  "actor_hidden": [
+    64,
+    64
+  ],
+  "critic_hidden": [
+    256,
+    256
+  ],
+  "eval_seeds": [
+    1000,
+    1001,
+    1002,
+    1003,
+    1004
+  ]
+}

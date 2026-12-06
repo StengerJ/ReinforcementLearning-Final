@@ -86,7 +86,7 @@ horizon in seconds is unchanged ($k$ must divide the episode length). The deploy
 2\,ms. In that first round (before the filter fix, identically for both arms) $k=10$ reached 5/5 evaluation
 successes by 75k steps, while with $k=1$ DDPG first did so only at 125--200k steps and SAC not by 100k
 (dotted curves in Fig.~\ref{fig:train}). With the fix, all nine $k=10$ runs reach 5/5 by 50k steps. A
-300k-step run takes 5--7 minutes on one CPU thread.
+300k-step run took 7--10 minutes on one CPU thread, with 15 runs in parallel.
 
 \textbf{Deployment.} The best actor of each run (by evaluation return) is exported to JSON and evaluated by a
 26-line standard-library module (\texttt{pure\_policy.py}); a forward pass takes 170\,$\mu$s, well inside the
