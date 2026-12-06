@@ -1,0 +1,8 @@
+.superpowers/
+runs/
+simulated_runs/
+__pycache__/
+.pytest_cache/
+*.stackdump
+QUBE_RL_student/results/*.log
+QUBE_RL_student/results_old/
