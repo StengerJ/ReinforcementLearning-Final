@@ -117,3 +117,29 @@ This package intentionally does not provide the corresponding implementation.
 Episodes begin close to the upright equilibrium. The project first addresses
 balance after capture. Swing-up is a separate control problem and is not
 implemented in this student package.
+
+## Student solution (DDPG and SAC)
+
+Two learned balance controllers, chosen with a flag: `--algo ddpg` or `--algo sac`.
+
+| File | Purpose |
+|---|---|
+| `rl/` | Agents (`ddpg.py`, `sac.py`), replay buffer, catch-box training resets, actor export, stdlib policy, swing-up/balance mode logic |
+| `train.py` | Train one agent: `python train.py --algo sac --seed 0 --steps 300000 --action-repeat 10 --out runs/sac_s0` |
+| `launch_training.sh` | All 9 runs used in the report (DDPG, SAC, SAC with theta weight 0.5; seeds 0-2) |
+| `evaluate.py` | Deterministic fixed-seed evaluation against zero / random / LQR (`--seeds 100-129`, `--clip10`, `--catch 30`) |
+| `swingup_sim.py` | Simulation-only end-to-end run: energy swing-up, hand-over, learned balance |
+| `compare_hardware.py` | Overlay a hardware CSV from `student_client.py` on a simulated replay |
+| `make_figures.py` | Report figures (`../report/figures`) and `../report/tables/metrics.tex` |
+| `export_client.py` | Copy the stdlib policy, mode logic and actor JSON next to the root `student_client.py` |
+
+Training needs `pip install -r requirements-train.txt`. The deployed policy
+(`student_policy.py`, `rl/pure_policy.py`) uses only the Python standard
+library: the actor is exported to `models/<algo>_actor.json` and evaluated with
+plain `math`. Run the tests with `python -m pytest tests`.
+
+Hardware (instructor procedure only): from the repository root,
+`python student_client.py --algo sac` swings the pendulum up with the energy
+controller, hands over to the learned policy within 20 degrees of upright, and
+sends 0 V if it falls past 45 degrees (`--reswing` swings up again instead).
+Every sample is logged to `student_run_<algo>_<timestamp>.csv`.
