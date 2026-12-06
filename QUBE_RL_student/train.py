@@ -89,8 +89,11 @@ def main(argv=None):
     ap.add_argument('--eval-episodes', type=int, default=5)
     ap.add_argument('--eval-duration', type=float, default=10.0)
     ap.add_argument('--device', default=None)
+    ap.add_argument('--threads', type=int, default=None, help='torch CPU threads (1 for parallel runs)')
     args = ap.parse_args(argv)
 
+    if args.threads:
+        torch.set_num_threads(args.threads)
     set_seed(args.seed)
     device = torch.device(args.device) if args.device else get_device()
     kw = dict(gamma=args.gamma, tau=args.tau, lr=args.lr)
