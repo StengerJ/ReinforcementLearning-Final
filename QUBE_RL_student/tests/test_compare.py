@@ -39,3 +39,20 @@ def test_compare_without_balance_raises(tmp_path):
     write_run(tmp_path / 'r.csv', n_swing=50, n_balance=0)
     with pytest.raises(ValueError, match='balance'):
         first_balance_index(load_run(tmp_path / 'r.csv'))
+
+
+def test_hardware_arm_angle_is_continuous_like_the_client_policy_input(tmp_path):
+    from compare_hardware import hardware_segment
+    path = tmp_path / 'r.csv'
+    with open(path, 'w', newline='') as handle:
+        w = csv.writer(handle)
+        w.writerow(COLUMNS)
+        for k in range(40):
+            mode = 'swing' if k < 10 else 'balance'
+            theta = 2 * math.pi + 3.0 + 0.01 * k        # crosses +pi (wrapped) during balance
+            w.writerow([k * 0.002, k + 1, k * 0.002, theta, 0.0, 0.05, 0.0, mode, 0.0, 0.0, 0.0, 10.0, 1])
+    t, theta_arm, start = hardware_segment(load_run(path))
+    assert start[0] == pytest.approx(3.1)                  # wrap(theta) at hand-over
+    assert theta_arm[0] == pytest.approx(3.1) and theta_arm[-1] == pytest.approx(3.39)
+    assert max(abs(d) for d in (theta_arm[1:] - theta_arm[:-1])) < 0.02   # no 2*pi jump
+    assert t[0] == 0.0 and len(t) == 30

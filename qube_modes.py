@@ -26,6 +26,8 @@ NOMINAL_DT = 1.0 / 500
 
 
 def wrap(angle):
+    # Stdlib copy of qube_sim.wrap: the hardware client cannot import numpy code.
+    # tests/test_client.py::test_stdlib_wrap_matches_simulator_wrap keeps them identical.
     return (angle + math.pi) % (2 * math.pi) - math.pi
 
 

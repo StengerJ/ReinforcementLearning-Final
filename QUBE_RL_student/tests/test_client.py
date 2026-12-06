@@ -159,3 +159,11 @@ def test_policy_arm_angle_is_continuous_from_handover_and_guarded_at_pi():
     assert seen[-1] == pytest.approx(-3.1)                   # no 2*pi jump in the policy input
     v, mode = mc.step(base - 3.2, 0.0, 0.1, 0.0, 10.0)      # past -pi: training would have terminated
     assert mode == 'fallen' and v == 0.0 and mc.fall_reason == 'arm_limit'
+
+
+def test_stdlib_wrap_matches_simulator_wrap():
+    import numpy as np
+    from qube_sim import wrap as sim_wrap
+    from rl.modes import wrap as client_wrap
+    for a in np.linspace(-20.0, 20.0, 401):
+        assert client_wrap(float(a)) == pytest.approx(float(sim_wrap(a)), abs=1e-12)
