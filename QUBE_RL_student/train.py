@@ -1,0 +1,175 @@
+"""Train a DDPG or SAC balance policy in the supplied QUBE simulator.
+
+    python train.py --algo sac  --seed 0 --steps 1000000 --out runs/sac_s0
+    python train.py --algo ddpg --seed 0 --steps 1000000 --out runs/ddpg_s0
+
+The plant, observation and action scaling are the supplied ones. Training-only
+choices (documented in the report): a mix of supplied resets and catch-box
+starts, and half the episodes under the hardware's +/-10 V clip. The bootstrap
+mask uses `terminated` only; time-limit truncation bootstraps.
+"""
+import argparse
+import csv
+import json
+import math
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from qube_sim import wrap
+from rl.common import ReplayBuffer, get_device, set_seed
+from rl.ddpg import DDPGAgent
+from rl.envs import VoltageClip, make_env
+from rl.export import export_actor
+from rl.handover import TrainingResetSampler
+from rl.sac import SACAgent
+
+AGENTS = {'ddpg': DDPGAgent, 'sac': SACAgent}
+EVAL_SEEDS_START = 1000  # held out from the final evaluation seeds 100-129
+
+
+def shaped_reward(obs, info, terminated, prev_time, theta_weight=0.05, failure_penalty=10.0):
+    """Supplied reward with an adjustable theta weight (reward ablation).
+
+    With theta_weight=0.05 this reproduces the environment reward exactly.
+    """
+    dt = info['time_s'] - prev_time
+    u = info['voltage_applied'] / 15.0
+    alpha = wrap(obs[2])
+    cost = alpha ** 2 + theta_weight * obs[0] ** 2 + .002 * obs[1] ** 2 + .002 * obs[3] ** 2 + .01 * u * u
+    return -dt * float(cost) - (failure_penalty if terminated else 0.0)
+
+
+def evaluate(agent, episodes, duration):
+    """Deterministic policy on fixed held-out seeds, supplied reset, no clip."""
+    returns, successes, survival = [], [], []
+    for i in range(episodes):
+        env = make_env(duration=duration)
+        obs, _ = env.reset(seed=EVAL_SEEDS_START + i)
+        total = 0.0
+        while True:
+            obs, r, term, trunc, info = env.step(agent.act(obs, explore=False))
+            total += r
+            if term or trunc:
+                break
+        returns.append(total)
+        successes.append(float(trunc))
+        survival.append(env.elapsed)
+    return float(np.mean(returns)), float(np.mean(successes)), float(np.mean(survival))
+
+
+def git_sha():
+    try:
+        return subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                              cwd=Path(__file__).parent).stdout.strip()
+    except OSError:
+        return None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--algo', choices=sorted(AGENTS), required=True)
+    ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--steps', type=int, default=1_000_000)
+    ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--gamma', type=float, default=0.999)
+    ap.add_argument('--tau', type=float, default=0.005)
+    ap.add_argument('--lr', type=float, default=3e-4)
+    ap.add_argument('--batch', type=int, default=256)
+    ap.add_argument('--buffer', type=int, default=1_000_000)
+    ap.add_argument('--warmup', type=int, default=10_000)
+    ap.add_argument('--noise-std', type=float, default=0.1, help='DDPG Gaussian exploration std')
+    ap.add_argument('--theta-weight', type=float, default=0.05, help='reward ablation; 0.05 = supplied')
+    ap.add_argument('--p-catch', type=float, default=0.5)
+    ap.add_argument('--p-clip', type=float, default=0.5)
+    ap.add_argument('--eval-every', type=int, default=25_000)
+    ap.add_argument('--eval-episodes', type=int, default=5)
+    ap.add_argument('--eval-duration', type=float, default=10.0)
+    ap.add_argument('--device', default=None)
+    args = ap.parse_args(argv)
+
+    set_seed(args.seed)
+    device = torch.device(args.device) if args.device else get_device()
+    kw = dict(gamma=args.gamma, tau=args.tau, lr=args.lr)
+    if args.algo == 'ddpg':
+        kw['noise_std'] = args.noise_std
+    agent = AGENTS[args.algo](device, **kw)
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    config = dict(vars(args), out=str(out), device=str(device), torch=torch.__version__,
+                  numpy=np.__version__, git_sha=git_sha(), actor_hidden=[64, 64],
+                  critic_hidden=[256, 256], eval_seeds=[EVAL_SEEDS_START + i for i in range(args.eval_episodes)])
+    (out / 'config.json').write_text(json.dumps(config, indent=2))
+
+    base_env = make_env()
+    clipped_env = VoltageClip(base_env, 10.0)
+    sampler = TrainingResetSampler(np.random.default_rng(args.seed), p_catch=args.p_catch, p_clip=args.p_clip)
+    buffer = ReplayBuffer(args.buffer)
+    shaped = not math.isclose(args.theta_weight, 0.05)
+
+    train_f = open(out / 'train_log.csv', 'w', newline='')
+    eval_f = open(out / 'eval_log.csv', 'w', newline='')
+    train_w = csv.writer(train_f)
+    eval_w = csv.writer(eval_f)
+    train_w.writerow(['step', 'episode', 'env_return', 'train_return', 'length', 'reason', 'clip10',
+                      'critic_loss', 'actor_loss', 'alpha_ent', 'wall_s'])
+    eval_w.writerow(['step', 'mean_return', 'success_rate', 'mean_survival_s', 'wall_s'])
+
+    obs, use_clip = sampler.reset(base_env)
+    env = clipped_env if use_clip else base_env
+    prev_t, ep, ep_ret, ep_train_ret, ep_len = 0.0, 0, 0.0, 0.0, 0
+    best = -math.inf
+    losses = {}
+    t0 = time.time()
+    for step in range(1, args.steps + 1):
+        if step <= args.warmup:
+            action = float(np.random.uniform(-1.0, 1.0))
+        else:
+            action = agent.act(obs, explore=True)
+        obs2, reward, terminated, truncated, info = env.step(action)
+        train_r = shaped_reward(obs2, info, terminated, prev_t, args.theta_weight) if shaped else reward
+        buffer.add(obs, [action], train_r, obs2, terminated)   # d = terminated only
+        prev_t = info['time_s']
+        ep_ret += reward
+        ep_train_ret += train_r
+        ep_len += 1
+        obs = obs2
+
+        if step > args.warmup and len(buffer) >= args.batch:
+            losses = agent.update(buffer.sample(args.batch, device))
+
+        if terminated or truncated:
+            train_w.writerow([step, ep, ep_ret, ep_train_ret, ep_len, info['reason'], int(use_clip),
+                              losses.get('critic_loss', ''), losses.get('actor_loss', ''),
+                              losses.get('alpha_ent', ''), round(time.time() - t0, 1)])
+            ep += 1
+            obs, use_clip = sampler.reset(base_env)
+            env = clipped_env if use_clip else base_env
+            prev_t, ep_ret, ep_train_ret, ep_len = 0.0, 0.0, 0.0, 0
+
+        if step % args.eval_every == 0:
+            mean_ret, success, surv = evaluate(agent, args.eval_episodes, args.eval_duration)
+            eval_w.writerow([step, mean_ret, success, surv, round(time.time() - t0, 1)])
+            eval_f.flush()
+            train_f.flush()
+            meta = dict(step=step, eval_return=mean_ret, eval_success=success, seed=args.seed)
+            if mean_ret > best:
+                best = mean_ret
+                export_actor(agent, args.algo, out / 'best_actor.json', meta)
+            torch.save(dict(agent=agent.state_dict(), step=step), out / 'checkpoint.pt')
+            print(f'[{args.algo} s{args.seed}] step {step}: eval return {mean_ret:.3f} '
+                  f'success {success:.2f} survival {surv:.2f}s ({time.time() - t0:.0f}s)', flush=True)
+
+    export_actor(agent, args.algo, out / 'final_actor.json', dict(step=args.steps, seed=args.seed))
+    torch.save(dict(agent=agent.state_dict(), step=args.steps), out / 'checkpoint.pt')
+    if not (out / 'best_actor.json').exists():
+        export_actor(agent, args.algo, out / 'best_actor.json', dict(step=args.steps, seed=args.seed))
+    train_f.close()
+    eval_f.close()
+
+
+if __name__ == '__main__':
+    main()
