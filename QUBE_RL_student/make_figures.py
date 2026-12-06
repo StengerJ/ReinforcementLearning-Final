@@ -21,10 +21,16 @@ import pandas as pd  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 # Validated categorical palette (fixed per entity, never cycled).
+# Narrow-box variants share their algorithm's hue and are told apart by a dashed line and the legend.
 COLORS = {'ddpg': '#257de0', 'sac': '#f47230', 'lqr': '#00b894', 'zero': '#f2a600', 'random': '#ee7fac',
-          'sac_theta0.5': '#6a4ce2'}
+          'sac_theta0.5': '#6a4ce2', 'ddpg_narrow': '#257de0', 'sac_narrow': '#f47230'}
 NAMES = {'zero': 'Zero', 'random': 'Random', 'lqr': 'LQR', 'ddpg': 'DDPG', 'sac': 'SAC',
+         'ddpg_narrow': 'DDPG', 'sac_narrow': r'SAC ($\theta$ weight 0.05)',
          'sac_theta0.5': r'SAC ($\theta$ weight 0.5)'}
+
+
+def _style(label):
+    return '--' if 'narrow' in label else '-'
 CONDITIONS = [('main', 'Nominal reset, 30 seeds'), ('clip10', r'Nominal reset, $\pm$10 V clip'),
               ('catch', 'Catch-box starts'), ('handover', 'Swing-up hand-over states'), ('ablation', r'Reward ablation ($\theta$ weight)')]
 TEXT2 = '#666666'
@@ -61,20 +67,26 @@ def training_curves(runs, out):
     groups = [(a, c) for a, c in groups if c]
     if not groups:
         return False
+    wide = [(a, _seed_curves(runs / 'wide', a)) for a in ('ddpg', 'sac')]
     base = [(a, _seed_curves(runs / 'k1_baseline', a)) for a in ('ddpg', 'sac')]
+    up = {'ddpg': 'DDPG', 'sac': 'SAC'}
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.1))
     for a, c in groups:
-        _band(ax1, c, 'mean_return', COLORS[a], NAMES[a] + ', k=10')
-        _band(ax2, c, 'mean_survival_s', COLORS[a], NAMES[a] + ', k=10')
+        for ax, col in ((ax1, 'mean_return'), (ax2, 'mean_survival_s')):
+            _band(ax, c, col, COLORS[a], up[a] + ' catch box, k=10')
+    for a, c in wide:
+        if c:
+            for ax, col in ((ax1, 'mean_return'), (ax2, 'mean_survival_s')):
+                _band(ax, c, col, COLORS[a], up[a] + ' wide box, k=10', style='--')
     for a, c in base:
         if c:
-            _band(ax2, c, 'mean_survival_s', COLORS[a], NAMES[a] + ', k=1', style='--')
+            _band(ax2, c, 'mean_survival_s', COLORS[a], up[a] + ' catch box, k=1 (pre-fix)', style=':')
     ax1.set(xlabel='environment steps (2 ms each)', ylabel='eval return (5 episodes)', yscale='symlog')
     ax2.set(xlabel='environment steps (2 ms each)', ylabel='eval survival [s]', ylim=(0, 10.5))
     for ax in (ax1, ax2):
         ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{v / 1000:.0f}k'))
-    ax1.legend(loc='lower right')
-    ax2.legend(loc='lower right', ncol=1)
+    handles, labels = ax2.get_legend_handles_labels()
+    fig.legend(handles, labels, ncol=3, loc='upper center', bbox_to_anchor=(0.5, -0.1))
     fig.savefig(out)
     plt.close(fig)
     return True
@@ -92,9 +104,10 @@ def _traj_figure(trajs, out, rows=(('alpha', r'$\alpha$ [deg]', True), ('theta',
     for ax, (col, ylabel, deg) in zip(np.atleast_1d(axes), rows):
         for lab, df in trajs.items():
             y = np.degrees(df[col]) if deg else df[col]
-            ax.plot(df['t'], y, color=COLORS.get(lab, TEXT2), label=NAMES.get(lab, lab), linewidth=1.1)
+            ax.plot(df['t'], y, _style(lab), color=COLORS.get(lab, TEXT2), label=NAMES.get(lab, lab),
+                    linewidth=1.1)
         ax.set_ylabel(ylabel)
-    np.atleast_1d(axes)[0].legend(ncol=len(trajs), loc='upper right')
+    np.atleast_1d(axes)[0].legend(ncol=4, loc='lower center', bbox_to_anchor=(0.5, 1.0))
     np.atleast_1d(axes)[-1].set_xlabel('time [s]')
     fig.savefig(out)
     plt.close(fig)
@@ -143,7 +156,7 @@ def swingup_figure(folder, out):
         caught = df.index[df['mode'] == 'balance']
         if len(caught):
             axes[0].axvline(t[caught[0]], color=COLORS[a], linestyle=':', linewidth=1.0)
-    axes[0].set_ylabel(r'$\alpha$ [deg] (0 = up)')
+    axes[0].set_ylabel(r'$\alpha$ [deg]')
     axes[1].set_ylabel(r'$\theta$ [deg]')
     axes[2].set_ylabel('applied voltage [V]')
     axes[2].set_xlabel('time [s] (dotted: hand-over to learned policy)')
@@ -190,7 +203,7 @@ def main(argv=None):
     if training_curves(args.runs, args.figures / 'training_curves.pdf'):
         made.append('training_curves.pdf')
     main_dir = args.results / 'main'
-    if _traj_figure(_trajs(main_dir, ['lqr', 'ddpg', 'sac', 'zero', 'random']), args.figures / 'trajectories.pdf'):
+    if _traj_figure(_trajs(main_dir, ['lqr', 'ddpg', 'sac', 'ddpg_narrow', 'sac_narrow', 'zero', 'random']), args.figures / 'trajectories.pdf'):
         made.append('trajectories.pdf')
     if ablation_figure(args.results / 'ablation', args.figures / 'ablation.pdf'):
         made.append('ablation.pdf')
