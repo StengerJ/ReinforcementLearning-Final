@@ -1,0 +1,27 @@
+{
+  "ts": 0.002,
+  "substeps": 4,
+  "duration": 10.0,
+  "task": "balance",
+  "voltage_limit": 15.0,
+  "encoder_counts": 2048,
+  "angle_noise_std": 0.0,
+  "velocity_filter_rate": 100.0,
+  "estimator_reset": "hardware_zero",
+  "pendulum_limit_deg": 45.0,
+  "arm_limit_rad": 3.141592653589793,
+  "speed_limit": 100.0,
+  "parameters": {
+    "arm_mass": 0.095,
+    "arm_length": 0.085,
+    "pendulum_mass": 0.024,
+    "pendulum_length": 0.129,
+    "motor_inertia": 0.000002,
+    "gravity": 9.81,
+    "resistance": 7.5,
+    "torque_constant": 0.0422,
+    "back_emf_constant": 0.0422,
+    "arm_damping": 0.0001,
+    "pendulum_damping": 0.0
+  }
+}
