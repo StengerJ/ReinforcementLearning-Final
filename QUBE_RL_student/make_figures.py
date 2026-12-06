@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 import matplotlib
+import matplotlib.ticker
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
@@ -70,6 +71,8 @@ def training_curves(runs, out):
             _band(ax2, c, 'mean_survival_s', COLORS[a], NAMES[a] + ', k=1', style='--')
     ax1.set(xlabel='environment steps (2 ms each)', ylabel='eval return (5 episodes)', yscale='symlog')
     ax2.set(xlabel='environment steps (2 ms each)', ylabel='eval survival [s]', ylim=(0, 10.5))
+    for ax in (ax1, ax2):
+        ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{v / 1000:.0f}k'))
     ax1.legend(loc='lower right')
     ax2.legend(loc='lower right', ncol=1)
     fig.savefig(out)
@@ -112,7 +115,7 @@ def ablation_figure(folder, out):
         ax.plot(df['t'], np.degrees(df['theta']), styles[int(seed) % 3], color=COLORS.get(method, TEXT2),
                 label=f'{NAMES.get(method, method)}, seed {seed}', linewidth=1.1)
     ax.set(xlabel='time [s]', ylabel=r'$\theta$ [deg]')
-    ax.legend(ncol=2, loc='best')
+    ax.legend(ncol=3, loc='upper center', bbox_to_anchor=(0.5, -0.28))
     fig.savefig(out)
     plt.close(fig)
     return True
@@ -123,11 +126,17 @@ def swingup_figure(folder, out):
     files = [(a, f) for a, f in files if f.exists()]
     if not files:
         return False
-    fig, axes = plt.subplots(3, 1, figsize=(7.0, 4.2), sharex=True)
-    for a, f in files:
-        df = pd.read_csv(f)
+    frames = {a: pd.read_csv(f) for a, f in files}
+    ends = [d['server_time_s'][d['mode'] == 'balance'] for d in frames.values()]
+    ends = [e.iloc[-1] for e in ends if len(e)]
+    t_end = max(ends) + 0.5 if ends else None     # swing, hand-over and the fall; not the free spin after
+    fig, axes = plt.subplots(3, 1, figsize=(7.0, 3.6), sharex=True)
+    for a, df in frames.items():
+        if t_end is not None:
+            df = df[df['server_time_s'] <= t_end].reset_index(drop=True)
         t = df['server_time_s']
         alpha = np.degrees(np.angle(np.exp(1j * df['alpha'])))
+        alpha[np.abs(np.diff(alpha, prepend=alpha[0])) > 180] = np.nan   # break lines at the wrap
         axes[0].plot(t, alpha, color=COLORS[a], label=NAMES[a], linewidth=1.0)
         axes[1].plot(t, np.degrees(df['theta']), color=COLORS[a], linewidth=1.0)
         axes[2].plot(t, df['applied_voltage'], color=COLORS[a], linewidth=0.8)
