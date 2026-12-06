@@ -20,7 +20,8 @@ def test_train_smoke_writes_all_outputs(algo, tmp_path):
     for name in ('config.json', 'train_log.csv', 'eval_log.csv', 'best_actor.json',
                  'final_actor.json', 'checkpoint.pt'):
         assert (out / name).exists(), name
-    rows = list(csv.DictReader(open(out / 'eval_log.csv')))
+    with open(out / 'eval_log.csv') as handle:
+        rows = list(csv.DictReader(handle))
     assert len(rows) == 2
     cfg = json.loads((out / 'config.json').read_text())
     assert cfg['algo'] == algo and cfg['gamma'] == 0.999 and cfg['seed'] == 0
