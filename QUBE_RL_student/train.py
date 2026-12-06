@@ -43,6 +43,28 @@ def shaped_reward(obs, info, terminated, prev_time, theta_weight=0.05, failure_p
     return -dt * float(cost) - (failure_penalty if terminated else 0.0)
 
 
+def repeat_step(env, action, k, gamma, prev_time, theta_weight):
+    """Hold `action` for up to k control periods (2 ms each).
+
+    Returns the k-step discounted training reward sum_i gamma^i r_i, stopping
+    early on termination/truncation. info['env_reward_sum'] is the undiscounted
+    supplied reward over the same steps (for logging).
+    """
+    shaped = not math.isclose(theta_weight, 0.05)
+    R, env_sum, n = 0.0, 0.0, 0
+    while True:
+        obs, reward, terminated, truncated, info = env.step(action)
+        r = shaped_reward(obs, info, terminated, prev_time, theta_weight) if shaped else reward
+        prev_time = info['time_s']
+        R += (gamma ** n) * r
+        env_sum += reward
+        n += 1
+        if terminated or truncated or n >= k:
+            break
+    info['env_reward_sum'] = env_sum
+    return obs, R, terminated, truncated, info, n, prev_time
+
+
 def evaluate(agent, episodes, duration):
     """Deterministic policy on fixed held-out seeds, supplied reset, no clip."""
     returns, successes, survival = [], [], []
@@ -82,6 +104,8 @@ def main(argv=None):
     ap.add_argument('--buffer', type=int, default=1_000_000)
     ap.add_argument('--warmup', type=int, default=10_000)
     ap.add_argument('--noise-std', type=float, default=0.1, help='DDPG Gaussian exploration std')
+    ap.add_argument('--action-repeat', type=int, default=1,
+                    help='hold each agent action for k control periods during training (gamma per period)')
     ap.add_argument('--theta-weight', type=float, default=0.05, help='reward ablation; 0.05 = supplied')
     ap.add_argument('--p-catch', type=float, default=0.5)
     ap.add_argument('--p-clip', type=float, default=0.5)
@@ -96,7 +120,9 @@ def main(argv=None):
         torch.set_num_threads(args.threads)
     set_seed(args.seed)
     device = torch.device(args.device) if args.device else get_device()
-    kw = dict(gamma=args.gamma, tau=args.tau, lr=args.lr)
+    k = args.action_repeat
+    # The agent's discount is per decision: gamma_step ** k keeps the same horizon in seconds.
+    kw = dict(gamma=args.gamma ** k, tau=args.tau, lr=args.lr)
     if args.algo == 'ddpg':
         kw['noise_std'] = args.noise_std
     agent = AGENTS[args.algo](device, **kw)
@@ -111,7 +137,6 @@ def main(argv=None):
     clipped_env = VoltageClip(base_env, 10.0)
     sampler = TrainingResetSampler(np.random.default_rng(args.seed), p_catch=args.p_catch, p_clip=args.p_clip)
     buffer = ReplayBuffer(args.buffer)
-    shaped = not math.isclose(args.theta_weight, 0.05)
 
     train_f = open(out / 'train_log.csv', 'w', newline='')
     eval_f = open(out / 'eval_log.csv', 'w', newline='')
@@ -127,18 +152,19 @@ def main(argv=None):
     best = -math.inf
     losses = {}
     t0 = time.time()
-    for step in range(1, args.steps + 1):
-        if step <= args.warmup:
+    step, next_eval = 0, args.eval_every
+    while step < args.steps:
+        if step < args.warmup:
             action = float(np.random.uniform(-1.0, 1.0))
         else:
             action = agent.act(obs, explore=True)
-        obs2, reward, terminated, truncated, info = env.step(action)
-        train_r = shaped_reward(obs2, info, terminated, prev_t, args.theta_weight) if shaped else reward
+        obs2, train_r, terminated, truncated, info, n, prev_t = repeat_step(
+            env, action, k, args.gamma, prev_t, args.theta_weight)
         buffer.add(obs, [action], train_r, obs2, terminated)   # d = terminated only
-        prev_t = info['time_s']
-        ep_ret += reward
+        step += n
+        ep_ret += info['env_reward_sum']
         ep_train_ret += train_r
-        ep_len += 1
+        ep_len += n
         obs = obs2
 
         if step > args.warmup and len(buffer) >= args.batch:
@@ -153,7 +179,8 @@ def main(argv=None):
             env = clipped_env if use_clip else base_env
             prev_t, ep_ret, ep_train_ret, ep_len = 0.0, 0.0, 0.0, 0
 
-        if step % args.eval_every == 0:
+        if step >= next_eval:
+            next_eval += args.eval_every
             mean_ret, success, surv = evaluate(agent, args.eval_episodes, args.eval_duration)
             eval_w.writerow([step, mean_ret, success, surv, round(time.time() - t0, 1)])
             eval_f.flush()

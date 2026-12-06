@@ -41,3 +41,27 @@ def test_ablation_reward_matches_supplied_when_weight_default():
         assert r2 == pytest.approx(r, rel=1e-9, abs=1e-12)
     obs, r, term, trunc, info = env.step(0.3)
     assert shaped_reward(obs, info, term, prev_t, theta_weight=0.5) <= r
+
+
+def test_repeat_step_accumulates_discounted_reward():
+    sys.path.insert(0, str(ROOT))
+    from train import repeat_step
+    from rl.envs import make_env
+    e1, e2 = make_env(), make_env()
+    e1.reset(seed=5)
+    e2.reset(seed=5)
+    obs, R, term, trunc, info, n, t_prev = repeat_step(e1, 0.2, k=4, gamma=0.9, prev_time=0.0, theta_weight=0.05)
+    rs = [e2.step(0.2)[1] for _ in range(4)]
+    assert n == 4 and not term
+    assert R == pytest.approx(sum(r * 0.9 ** i for i, r in enumerate(rs)))
+    assert np.array_equal(obs, e2.obs)
+
+
+def test_repeat_step_stops_at_termination():
+    sys.path.insert(0, str(ROOT))
+    from train import repeat_step
+    from rl.envs import make_env
+    env = make_env()
+    env.reset(seed=5)
+    obs, R, term, trunc, info, n, _ = repeat_step(env, 1.0, k=100000, gamma=0.999, prev_time=0.0, theta_weight=0.05)
+    assert term and n < 100000 and R < -9.0
