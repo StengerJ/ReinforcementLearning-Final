@@ -8,6 +8,7 @@ Each figure is drawn only if its inputs exist; the names written are printed
 and returned. Every number in the table comes from results/*/metrics.csv.
 """
 import argparse
+import re
 from pathlib import Path
 
 import matplotlib
@@ -97,6 +98,26 @@ def _traj_figure(trajs, out, rows=(('alpha', r'$\alpha$ [deg]', True), ('theta',
     return True
 
 
+def ablation_figure(folder, out):
+    """Arm angle theta(t) on eval seed 100 for every training seed of each reward."""
+    files = sorted(folder.glob('traj_sac*_s[0-9]*.csv'))
+    if not files:
+        return False
+    fig, ax = plt.subplots(figsize=(7.0, 1.9))
+    styles = ['-', '--', ':']
+    for f in files:
+        label = f.stem[len('traj_'):]
+        method, seed = re.match(r'(.*)_s(\d+)$', label).groups()
+        df = pd.read_csv(f)
+        ax.plot(df['t'], np.degrees(df['theta']), styles[int(seed) % 3], color=COLORS.get(method, TEXT2),
+                label=f'{NAMES.get(method, method)}, seed {seed}', linewidth=1.1)
+    ax.set(xlabel='time [s]', ylabel=r'$\theta$ [deg]')
+    ax.legend(ncol=2, loc='best')
+    fig.savefig(out)
+    plt.close(fig)
+    return True
+
+
 def swingup_figure(folder, out):
     files = [(a, folder / f'{a}_s0.csv') for a in ('ddpg', 'sac')]
     files = [(a, f) for a, f in files if f.exists()]
@@ -137,7 +158,8 @@ def metrics_table(frames):
     titles = dict(CONDITIONS)
     for cond, df in frames.items():
         lines.append(rf'\multicolumn{{7}}{{l}}{{\textit{{{titles.get(cond, cond)}}}}} \\')
-        for ctrl, g in df.groupby('controller', sort=False):
+        method = df['controller'].map(lambda c: re.sub(r'_s\d+$', '', c))   # pool training seeds
+        for ctrl, g in df.groupby(method, sort=False):
             succ = f'{100 * g["success"].astype(float).mean():.0f}\\%'
             lines.append(' & '.join([NAMES.get(ctrl, ctrl), succ, _pm(g['survival_s']), _pm(g['return']),
                                      _pm(g['rms_alpha_deg']), _pm(g['rms_theta_deg']),
@@ -161,8 +183,7 @@ def main(argv=None):
     main_dir = args.results / 'main'
     if _traj_figure(_trajs(main_dir, ['lqr', 'ddpg', 'sac', 'zero', 'random']), args.figures / 'trajectories.pdf'):
         made.append('trajectories.pdf')
-    if _traj_figure(_trajs(args.results / 'ablation', ['sac', 'sac_theta0.5']), args.figures / 'ablation.pdf',
-                    rows=(('alpha', r'$\alpha$ [deg]', True), ('theta', r'$\theta$ [deg]', True))):
+    if ablation_figure(args.results / 'ablation', args.figures / 'ablation.pdf'):
         made.append('ablation.pdf')
     if swingup_figure(args.results / 'swingup', args.figures / 'swingup_sim.pdf'):
         made.append('swingup_sim.pdf')

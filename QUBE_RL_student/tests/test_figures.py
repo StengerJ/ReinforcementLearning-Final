@@ -40,3 +40,13 @@ def test_metrics_table_formats_mean_and_std():
     tex = make_figures.metrics_table({'main': df})
     assert '50\\%' in tex          # success rate 1 of 2
     assert '7.00 $\\pm$ 4.24' in tex  # survival mean +/- sample std
+
+
+def test_ablation_rows_group_seeds_by_method():
+    import pandas as pd
+    df = pd.DataFrame({'controller': ['sac_s0', 'sac_s1', 'sac_theta0.5_s0'], 'success': [True] * 3,
+                       'survival_s': [10.0] * 3, 'return': [-1.0, -3.0, -0.5], 'rms_alpha_deg': [1.0] * 3,
+                       'rms_theta_deg': [2.0] * 3, 'rms_voltage': [0.5] * 3, 'max_voltage': [1.0] * 3})
+    tex = make_figures.metrics_table({'ablation': df})
+    assert r'-2.00 $\pm$ 1.41' in tex           # sac_s0 and sac_s1 pooled
+    assert 'sac_s0' not in tex and r'SAC ($\theta$ weight 0.5)' in tex
