@@ -62,7 +62,7 @@ def training_curves(runs, out):
     if not groups:
         return False
     base = [(a, _seed_curves(runs / 'k1_baseline', a)) for a in ('ddpg', 'sac')]
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.4))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.1))
     for a, c in groups:
         _band(ax1, c, 'mean_return', COLORS[a], NAMES[a] + ', k=10')
         _band(ax2, c, 'mean_survival_s', COLORS[a], NAMES[a] + ', k=10')
@@ -88,7 +88,7 @@ def _traj_figure(trajs, out, rows=(('alpha', r'$\alpha$ [deg]', True), ('theta',
                                    ('voltage', 'voltage [V]', False))):
     if not trajs:
         return False
-    fig, axes = plt.subplots(len(rows), 1, figsize=(7.0, 1.5 * len(rows)), sharex=True)
+    fig, axes = plt.subplots(len(rows), 1, figsize=(7.0, 1.05 * len(rows)), sharex=True)
     for ax, (col, ylabel, deg) in zip(np.atleast_1d(axes), rows):
         for lab, df in trajs.items():
             y = np.degrees(df[col]) if deg else df[col]
@@ -106,7 +106,7 @@ def ablation_figure(folder, out):
     files = sorted(folder.glob('traj_sac*_s[0-9]*.csv'))
     if not files:
         return False
-    fig, ax = plt.subplots(figsize=(7.0, 1.9))
+    fig, ax = plt.subplots(figsize=(7.0, 1.6))
     styles = ['-', '--', ':']
     for f in files:
         label = f.stem[len('traj_'):]
@@ -130,7 +130,7 @@ def swingup_figure(folder, out):
     ends = [d['server_time_s'][d['mode'] == 'balance'] for d in frames.values()]
     ends = [e.iloc[-1] for e in ends if len(e)]
     t_end = max(ends) + 0.5 if ends else None     # swing, hand-over and the fall; not the free spin after
-    fig, axes = plt.subplots(3, 1, figsize=(7.0, 3.6), sharex=True)
+    fig, axes = plt.subplots(3, 1, figsize=(7.0, 2.7), sharex=True)
     for a, df in frames.items():
         if t_end is not None:
             df = df[df['server_time_s'] <= t_end].reset_index(drop=True)
