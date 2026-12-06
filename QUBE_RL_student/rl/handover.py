@@ -82,7 +82,7 @@ CATCH_BOX = np.array([1.5, 3.0, 0.35, 3.0])
 def sample_catch_state(rng, box=CATCH_BOX):
     """Uniform state in the catch box with a warm (state-consistent) estimator."""
     x = rng.uniform(-box, box)
-    memory = np.array([[x[0], x[2]], [x[1], x[3]]])
+    memory = x.reshape(2, 2).copy()
     return x, memory, x.copy()
 
 

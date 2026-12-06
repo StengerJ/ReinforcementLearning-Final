@@ -82,3 +82,12 @@ def test_catch_box_flag_reaches_config_and_sampler(tmp_path, monkeypatch):
                 '--catch-box', '2.5', '4', '0.35', '12', '--device', 'cpu', '--out', str(out)])
     assert list(seen['box']) == [2.5, 4.0, 0.35, 12.0]
     assert json.loads((out / 'config.json').read_text())['catch_box'] == [2.5, 4.0, 0.35, 12.0]
+
+
+def test_action_repeat_must_divide_episode_length(tmp_path, capsys):
+    import train
+    with pytest.raises(SystemExit):
+        train.main(['--algo', 'ddpg', '--steps', '100', '--action-repeat', '3', '--device', 'cpu',
+                    '--out', str(tmp_path / 'x')])
+    assert '--action-repeat must divide' in capsys.readouterr().err
+    assert not (tmp_path / 'x').exists()

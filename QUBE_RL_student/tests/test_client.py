@@ -141,3 +141,21 @@ def test_swingup_sim_writes_client_format_csv(tmp_path):
         header = next(csv.reader(handle))
     assert tuple(header) == student_client.COLUMNS
     assert summary['mode_at_end'] in ('swing', 'balance', 'fallen')
+
+
+def test_policy_arm_angle_is_continuous_from_handover_and_guarded_at_pi():
+    seen = []
+
+    class Spy:
+        def act(self, obs):
+            seen.append(obs[0])
+            return 0.5
+
+    mc = ModeController(Spy())
+    base = 2 * math.pi
+    _, mode = mc.step(base - 3.0, 0.0, 0.1, 0.0, 10.0)      # hand-over with arm at -3.0 rad (wrapped)
+    assert mode == 'balance' and seen[-1] == pytest.approx(-3.0)
+    mc.step(base - 3.1, 0.0, 0.1, 0.0, 10.0)
+    assert seen[-1] == pytest.approx(-3.1)                   # no 2*pi jump in the policy input
+    v, mode = mc.step(base - 3.2, 0.0, 0.1, 0.0, 10.0)      # past -pi: training would have terminated
+    assert mode == 'fallen' and v == 0.0 and mc.fall_reason == 'arm_limit'

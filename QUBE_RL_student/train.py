@@ -118,6 +118,10 @@ def main(argv=None):
     ap.add_argument('--device', default=None)
     ap.add_argument('--threads', type=int, default=None, help='torch CPU threads (1 for parallel runs)')
     args = ap.parse_args(argv)
+    episode_steps = round(make_env().config.duration / make_env().config.ts)
+    if args.action_repeat < 1 or episode_steps % args.action_repeat:
+        # A chunk cut short by truncation would bootstrap with gamma**k instead of gamma**n.
+        ap.error(f'--action-repeat must divide the episode length ({episode_steps} steps)')
 
     if args.threads:
         torch.set_num_threads(args.threads)

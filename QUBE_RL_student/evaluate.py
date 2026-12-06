@@ -74,7 +74,7 @@ def rollout(controller, seed, clip10=False, start=None, duration=None):
         obs = restore_snapshot(core, *start)
     else:
         x = np.asarray(start, float)
-        obs = restore_snapshot(core, x, np.array([[x[0], x[2]], [x[1], x[3]]]), x.copy())
+        obs = restore_snapshot(core, x, x.reshape(2, 2).copy(), x.copy())
     rows = dict(t=[], theta=[], theta_dot=[], alpha=[], alpha_dot=[], action=[], voltage=[], reward=[])
 
     def log(o, t, a, v, r):

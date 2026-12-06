@@ -58,7 +58,7 @@ def test_catch_state_within_box_and_warm():
     for _ in range(100):
         x, memory, obs = sample_catch_state(rng)
         assert np.all(np.abs(x) <= CATCH_BOX)
-        assert np.array_equal(memory, [[x[0], x[2]], [x[1], x[3]]])
+        assert np.array_equal(memory, [[x[0], x[1]], [x[2], x[3]]])   # rows: theta, alpha; cols: value, velocity
         assert np.array_equal(obs, x)
 
 
@@ -78,3 +78,14 @@ def test_sampler_mixes_sources_and_clip():
         clips.append(use_clip)
     assert 10 < wide < 50
     assert 10 < sum(clips) < 50
+
+
+def test_restored_catch_state_has_no_velocity_transient():
+    from rl.envs import make_env
+    rng = np.random.default_rng(11)
+    for _ in range(20):
+        x, memory, obs = sample_catch_state(rng)
+        env = make_env()
+        restore_snapshot(env, x, memory, obs)
+        o, *_ = env.step(0.0)
+        assert abs(o[1] - x[1]) < 0.5 and abs(o[3] - x[3]) < 0.5

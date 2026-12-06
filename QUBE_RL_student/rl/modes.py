@@ -4,9 +4,12 @@ SWING   : supplied energy-based swing-up from carter_example.py, unchanged
           constants, using Carter's own derivative filter (zero initial memory,
           wrapped alpha, rate 100) for the energy estimate.
 BALANCE : learned actor (DDPG or SAC), entered when |alpha| <= catch angle.
-          Input [wrap(theta), theta_dot, alpha, alpha_dot] with the helper's
-          velocity estimates; voltage = authority * 15 * action.
-FALLEN  : |alpha| > fall angle after balancing (the simulator's termination).
+          Input [theta - offset, theta_dot, alpha, alpha_dot] with the helper's
+          velocity estimates, where offset is the multiple of 2*pi removed at
+          hand-over (so the input equals wrap(theta) then and stays continuous);
+          voltage = authority * 15 * action.
+FALLEN  : |alpha| > fall angle, or the arm input beyond +/-pi, after balancing
+          (the simulator's terminations; fall_reason says which).
           Sends 0 V, or returns to SWING when reswing is enabled.
 All voltages are clipped to the server's current voltage limit.
 """
@@ -54,6 +57,8 @@ class ModeController:
         self.first_sample = True
         self.alpha_memory = [0.0, 0.0]   # Carter's filter: zero initial memory
         self.last_action = 0.0
+        self.arm_offset = 0.0
+        self.fall_reason = None
 
     def step(self, theta, theta_dot, alpha, alpha_dot, voltage_limit, dt=NOMINAL_DT, new_sample=True):
         theta, theta_dot, alpha, alpha_dot = float(theta), float(theta_dot), float(alpha), float(alpha_dot)
@@ -66,14 +71,22 @@ class ModeController:
 
         if self.mode == 'swing' and abs(alpha) <= self.catch:
             self.mode = 'balance'
-        elif self.mode == 'balance' and abs(alpha) > self.fall:
-            self.mode = 'swing' if self.reswing else 'fallen'
+            self.arm_offset = theta - wrap(theta)
+            self.fall_reason = None
+        elif self.mode == 'balance':
+            if abs(alpha) > self.fall:
+                self.fall_reason = 'pendulum_limit'
+            elif abs(theta - self.arm_offset) > math.pi:
+                self.fall_reason = 'arm_limit'
+            if self.fall_reason:
+                self.mode = 'swing' if self.reswing else 'fallen'
 
         self.last_action = 0.0
         if self.mode == 'swing':
             voltage = swingup_voltage(alpha, swing_alpha_dot)
         elif self.mode == 'balance':
-            self.last_action = float(self.policy.act([wrap(theta), theta_dot, alpha, alpha_dot]))
+            arm = theta - self.arm_offset
+            self.last_action = float(self.policy.act([arm, theta_dot, alpha, alpha_dot]))
             voltage = self.authority * 15.0 * self.last_action
         else:
             voltage = 0.0

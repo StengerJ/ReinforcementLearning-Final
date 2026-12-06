@@ -66,3 +66,9 @@ def test_rollout_from_handover_snapshot_starts_there():
     x, memory, obs = handover_states(1, seed=5)[0]
     traj = rollout(make_controller('zero'), seed=0, start=(x, memory, obs), duration=0.01)
     assert np.allclose([traj['theta'][0], traj['alpha_dot'][0]], [obs[0], obs[3]])
+
+
+def test_rollout_from_catch_state_has_no_velocity_transient():
+    x = catch_states(3)[2]
+    traj = rollout(make_controller('zero'), seed=0, start=x, duration=0.01)
+    assert abs(traj['theta_dot'][1] - x[1]) < 0.5 and abs(traj['alpha_dot'][1] - x[3]) < 0.5
