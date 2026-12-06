@@ -24,7 +24,7 @@ from rl.common import ReplayBuffer, get_device, set_seed
 from rl.ddpg import DDPGAgent
 from rl.envs import VoltageClip, make_env
 from rl.export import export_actor
-from rl.handover import TrainingResetSampler
+from rl.handover import CATCH_BOX, TrainingResetSampler
 from rl.sac import SACAgent
 
 AGENTS = {'ddpg': DDPGAgent, 'sac': SACAgent}
@@ -109,6 +109,9 @@ def main(argv=None):
     ap.add_argument('--theta-weight', type=float, default=0.05, help='reward ablation; 0.05 = supplied')
     ap.add_argument('--p-catch', type=float, default=0.5)
     ap.add_argument('--p-clip', type=float, default=0.5)
+    ap.add_argument('--catch-box', type=float, nargs=4, default=[float(v) for v in CATCH_BOX],
+                    metavar=('TH', 'THD', 'AL', 'ALD'),
+                    help='half-widths of catch-box starts [theta, theta_dot, alpha, alpha_dot]')
     ap.add_argument('--eval-every', type=int, default=25_000)
     ap.add_argument('--eval-episodes', type=int, default=5)
     ap.add_argument('--eval-duration', type=float, default=10.0)
@@ -135,7 +138,8 @@ def main(argv=None):
 
     base_env = make_env()
     clipped_env = VoltageClip(base_env, 10.0)
-    sampler = TrainingResetSampler(np.random.default_rng(args.seed), p_catch=args.p_catch, p_clip=args.p_clip)
+    sampler = TrainingResetSampler(np.random.default_rng(args.seed), p_catch=args.p_catch, p_clip=args.p_clip,
+                                   box=np.array(args.catch_box))
     buffer = ReplayBuffer(args.buffer)
 
     train_f = open(out / 'train_log.csv', 'w', newline='')

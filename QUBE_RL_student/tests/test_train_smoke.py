@@ -65,3 +65,20 @@ def test_repeat_step_stops_at_termination():
     env.reset(seed=5)
     obs, R, term, trunc, info, n, _ = repeat_step(env, 1.0, k=100000, gamma=0.999, prev_time=0.0, theta_weight=0.05)
     assert term and n < 100000 and R < -9.0
+
+
+def test_catch_box_flag_reaches_config_and_sampler(tmp_path, monkeypatch):
+    import train
+    seen = {}
+    real = train.TrainingResetSampler
+
+    def spy(rng, **kw):
+        seen.update(kw)
+        return real(rng, **kw)
+
+    monkeypatch.setattr(train, 'TrainingResetSampler', spy)
+    out = tmp_path / 'wide'
+    train.main(['--algo', 'ddpg', '--steps', '200', '--warmup', '100', '--eval-every', '100000',
+                '--catch-box', '2.5', '4', '0.35', '12', '--device', 'cpu', '--out', str(out)])
+    assert list(seen['box']) == [2.5, 4.0, 0.35, 12.0]
+    assert json.loads((out / 'config.json').read_text())['catch_box'] == [2.5, 4.0, 0.35, 12.0]
