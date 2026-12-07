@@ -9,8 +9,8 @@ from {0, 2, ..., delay-max-ms} ms (rl/swingup_env.py). The bootstrap mask uses
 `terminated` only; time-limit truncation bootstraps.
 
 Every --eval-every decisions the deterministic policy runs on held-out starts
-1000.. at delay 0 and at delay-max-ms; the actor with the best mean return over
-both is kept as best_actor.json.
+1000.. at delay 0 and at delay-max-ms; the actor with the best mean success (then mean
+return) over both is kept as best_actor.json, with best_checkpoint.pt.
 """
 import argparse
 import csv
@@ -70,6 +70,13 @@ def evaluate(agent, env, episodes, delay_steps):
     return float(np.mean(returns)), float(np.mean(wins))
 
 
+def selection_key(scores):
+    """(mean success, mean return) over the eval delays: a spinner that collects
+    reward without ever holding the pendulum upright never beats a balancer."""
+    returns, successes = zip(*scores)
+    return float(np.mean(successes)), float(np.mean(returns))
+
+
 def git_sha():
     try:
         return subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True,
@@ -120,7 +127,7 @@ def main(argv=None):
     env = SwingUpEnv(d_max, args.period, args.history, reward, np.random.default_rng(args.seed),
                      duration=args.episode_duration)
     eval_env = SwingUpEnv(d_max, args.period, args.history, reward, duration=args.eval_duration)
-    eval_delays = [0, d_max]
+    eval_delays = sorted({0, d_max})
 
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
@@ -139,7 +146,7 @@ def main(argv=None):
     eval_w.writerow(['step', 'delay_ms', 'mean_return', 'success_rate', 'wall_s'])
 
     obs = env.reset()
-    ep, ep_ret, ep_len, best, losses = 0, 0.0, 0, -math.inf, {}
+    ep, ep_ret, ep_len, best, losses = 0, 0.0, 0, (-math.inf, -math.inf), {}
     t0, next_eval = time.time(), args.eval_every
     for step in range(1, args.steps + 1):
         if step <= args.warmup:
@@ -164,21 +171,25 @@ def main(argv=None):
             scores = []
             for d in eval_delays:
                 mean_ret, success = evaluate(agent, eval_env, args.eval_episodes, d)
-                scores.append(mean_ret)
+                scores.append((mean_ret, success))
                 eval_w.writerow([step, 2 * d, mean_ret, success, round(time.time() - t0, 1)])
                 print(f'[s{args.seed} dmax {args.delay_max_ms} ms] step {step} delay {2 * d} ms: '
                       f'return {mean_ret:.3f} success {success:.2f} ({time.time() - t0:.0f}s)', flush=True)
             eval_f.flush()
             train_f.flush()
-            if float(np.mean(scores)) > best:
-                best = float(np.mean(scores))
-                export_actor(agent, out / 'best_actor.json', dict(meta_base, step=step, eval_return=best))
+            key = selection_key(scores)
+            if key > best:
+                best = key
+                export_actor(agent, out / 'best_actor.json',
+                             dict(meta_base, step=step, eval_success=key[0], eval_return=key[1]))
+                torch.save(dict(agent=agent.state_dict(), step=step), out / 'best_checkpoint.pt')
             torch.save(dict(agent=agent.state_dict(), step=step), out / 'checkpoint.pt')
 
     export_actor(agent, out / 'final_actor.json', dict(meta_base, step=args.steps))
     torch.save(dict(agent=agent.state_dict(), step=args.steps), out / 'checkpoint.pt')
     if not (out / 'best_actor.json').exists():
         export_actor(agent, out / 'best_actor.json', dict(meta_base, step=args.steps))
+        torch.save(dict(agent=agent.state_dict(), step=args.steps), out / 'best_checkpoint.pt')
     train_f.close()
     eval_f.close()
 

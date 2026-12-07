@@ -13,11 +13,11 @@ from .rig import Rig
 REACH_DEG, HOLD_DEG = 10.0, 20.0
 
 
-def run_episode(controller, seed, delay_steps, duration=None):
+def run_episode(controller, seed, delay_steps, duration=None, state=None):
     """Row k holds the measurement the controller saw at step k, its command and the
     voltage the motor applied during step k."""
     rig = Rig(delay_steps, None if duration is None else {'duration': float(duration)})
-    m = rig.reset(seed=seed)
+    m = rig.reset(seed=seed, state=state)
     controller.reset()
     keys = ('t', 'theta', 'theta_dot', 'alpha', 'alpha_dot', 'voltage_cmd', 'voltage_applied', 'voltage_limit')
     rows = {k: [] for k in keys}

@@ -15,17 +15,25 @@ class FeaturePolicy:
         return math.tanh(0.8 * obs[2] - 0.3 * obs[4] + 0.5 * obs[1] - 0.7 * obs[5] + 0.2 * obs[6] - 0.4 * obs[0])
 
 
-def test_env_matches_rig_with_sac_controller():
+NEAR_UPRIGHT = [0.0, 0.0, 1.0, -10.0]     # 57 deg from upright, moving towards it: crosses the 45 deg latch
+
+
+@pytest.mark.parametrize('delay,state', [(6, None), (25, None), (0, NEAR_UPRIGHT), (20, NEAR_UPRIGHT)])
+def test_env_matches_rig_with_sac_controller(delay, state):
     pol = FeaturePolicy()
-    env = SwingUpEnv(delay_max_steps=20)
-    obs = env.reset(seed=11, delay_steps=6)
+    env = SwingUpEnv(delay_max_steps=30)
+    obs = env.reset(seed=11, delay_steps=delay, state=state)
+    if state is not None:
+        assert not env.rig.upright_seen
     applied = []
     while True:
         obs, r, term, trunc, info = env.step(pol.act(obs))
         applied += info['applied_voltages']
         if term or trunc:
             break
-    traj = run_episode(SacController(pol), seed=11, delay_steps=6)
+    traj = run_episode(SacController(pol), seed=11, delay_steps=delay, state=state)
+    if state is not None:
+        assert set(traj['voltage_limit']) == {10.0, 15.0}       # latch switched mid-episode
     assert len(applied) == len(traj['voltage_applied'])
     np.testing.assert_array_equal(np.array(applied), traj['voltage_applied'])
     np.testing.assert_array_equal(env.rig.env.x, info['state_true'])
@@ -43,10 +51,10 @@ def test_obs_includes_action_history():
 def test_reward_formula():
     m = dict(theta=0.2, theta_dot=-3.0, alpha=0.1, alpha_dot=2.0)
     cfg = dict(DEFAULT_REWARD)
-    expected = 0.002 * (math.cos(0.1) - 0.1 * 0.04 - 0.001 * 9.0 - 0.05 * (6.0 / 15) ** 2 + 1.0)
+    expected = 0.002 * (math.cos(0.1) - 0.1 * 0.04 - 0.001 * 9.0 - 0.005 * 4.0 - 0.05 * (6.0 / 15) ** 2 + 1.0)
     assert step_reward(m, 6.0, 0.002, cfg) == pytest.approx(expected)
     m['alpha'] = math.radians(15)                       # outside the 10 deg bonus band
-    expected = 0.002 * (math.cos(m['alpha']) - 0.1 * 0.04 - 0.001 * 9.0 - 0.05 * (6.0 / 15) ** 2)
+    expected = 0.002 * (math.cos(m['alpha']) - 0.1 * 0.04 - 0.001 * 9.0 - 0.005 * 4.0 - 0.05 * (6.0 / 15) ** 2)
     assert step_reward(m, 6.0, 0.002, cfg) == pytest.approx(expected)
 
 

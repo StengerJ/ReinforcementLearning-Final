@@ -7,7 +7,10 @@ delay is fixed within an episode and drawn from U{0..delay_max_steps} at each
 reset. Observation: features(measurement, previous actions), never the delay.
 
 Reward, per rig step of length ts, on the measured state:
-    ts * (cos a - w_theta th^2 - w_theta_dot thd^2 - w_u (V/15)^2 + bonus [|a| < 10 deg])
+    ts * (cos a - w_theta th^2 - w_theta_dot thd^2 - w_alpha_dot ad^2 - w_u (V/15)^2
+          + bonus [|a| < 10 deg])
+The pendulum-speed term makes spinning through upright (a local optimum the
+first pilot found: the pendulum has no damping) worth less than balancing.
 summed over the decision, minus failure_penalty on termination (arm limit or
 speed guard). The bootstrap mask is `terminated` only.
 """
@@ -18,14 +21,15 @@ import numpy as np
 from .controllers import ACTION_TO_VOLTAGE, features
 from .rig import Rig, swingup_start
 
-DEFAULT_REWARD = dict(w_theta=0.1, w_theta_dot=0.001, w_u=0.05, bonus=1.0, failure_penalty=10.0)
+DEFAULT_REWARD = dict(w_theta=0.1, w_theta_dot=0.001, w_alpha_dot=0.005, w_u=0.05, bonus=1.0,
+                      failure_penalty=10.0)
 BONUS_DEG = 10.0
 
 
 def step_reward(m, applied_v, ts, cfg):
     u = applied_v / ACTION_TO_VOLTAGE
     r = (math.cos(m['alpha']) - cfg['w_theta'] * m['theta'] ** 2 - cfg['w_theta_dot'] * m['theta_dot'] ** 2
-         - cfg['w_u'] * u * u)
+         - cfg['w_alpha_dot'] * m['alpha_dot'] ** 2 - cfg['w_u'] * u * u)
     if abs(m['alpha']) < math.radians(BONUS_DEG):
         r += cfg['bonus']
     return ts * r
@@ -48,12 +52,14 @@ class SwingUpEnv:
     def delay_steps(self):
         return self.rig.delay_steps
 
-    def reset(self, seed=None, delay_steps=None):
+    def reset(self, seed=None, delay_steps=None, state=None):
         d = int(self.rng.integers(0, self.delay_max_steps + 1)) if delay_steps is None else int(delay_steps)
         if d < 0:
             raise ValueError('delay_steps must be non-negative')
         self.rig.delay_steps = d
-        if seed is None:
+        if state is not None:
+            self.m = self.rig.reset(seed=seed, state=state)
+        elif seed is None:
             self.m = self.rig.reset(state=swingup_start(self.rng))
         else:
             self.m = self.rig.reset(seed=seed)
