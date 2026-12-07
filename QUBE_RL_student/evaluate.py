@@ -1,109 +1,36 @@
-"""Fixed-seed deterministic evaluation of learned policies and baselines.
+"""Frozen-controller evaluation across loop delays (deterministic, fixed starts).
 
-    python evaluate.py --controllers zero random lqr sac --seeds 100-129 --out results/main
-    python evaluate.py --controllers lqr sac --clip10 --out results/clip10
-    python evaluate.py --controllers lqr sac --catch 30 --out results/catch
-    python evaluate.py --controllers lqr sac --handover 30 --out results/handover
+    python evaluate.py --controllers baseline sac_delay_s0=runs/sac_delay_s0/best_actor.json ... \\
+        --delays-ms 0 10 20 30 40 50 60 --seeds 100-129 --out results/sweep
 
-Every controller sees the same initial conditions and duration. Learned
-policies run in deterministic mode (no exploration noise). Writes
-metrics.csv (one row per episode), summary.csv (mean and std) and one
-trajectory CSV per controller for the first seed.
+Each controller runs through the simulated rig (rl/rig.py: helper velocity
+estimate, latched 15 V -> 10 V limit, loop delay) from the same swing-up start
+for a given seed. `baseline` is the retuned energy swing-up + LQR; LABEL=PATH
+loads an exported SAC actor. Labels ending in _s<N> are training seeds of one
+group and are pooled in summary.csv.
+
+Writes metrics.csv (one row per controller, delay and seed), summary.csv (per
+group and delay), summary_per_seed.csv (per controller and delay) and
+traj_<label>_<delay>ms.csv for the first seed.
 """
 import argparse
+import json
+import os
+import re
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
-from qube_sim import legacy_lqr, wrap
-from rl.envs import VoltageClip, make_env
-from rl.handover import CATCH_BOX, generate_bank, restore_snapshot, sample_catch_state
+from rl.controllers import BASELINE, BaselineController, SacController
+from rl.episode import episode_metrics, run_episode
 from rl.pure_policy import PurePolicy
 
-MODEL_DIR = Path(__file__).resolve().parent / 'models'
-CATCH_SEED = 99
+METRICS = ['success', 'time_to_upright_s', 'rms_alpha_last5_deg', 'rms_voltage', 'max_theta_deg']
 
 
-def make_controller(name, seed=0, model=None):
-    """Return obs -> normalized action in [-1, 1]."""
-    if name == 'zero':
-        return lambda obs: 0.0
-    if name == 'random':
-        rng = np.random.default_rng(seed + 10_000)
-        return lambda obs: float(rng.uniform(-1.0, 1.0))
-    if name == 'lqr':
-        return lambda obs: float(np.clip(legacy_lqr(obs) / 15.0, -1.0, 1.0))
-    path = Path(model) if model else MODEL_DIR / f'{name.split(":")[0]}_actor.json'
-    policy = PurePolicy(path)
-    return lambda obs: policy.act(list(obs))
-
-
-def catch_states(n, seed=CATCH_SEED):
-    rng = np.random.default_rng(seed)
-    return np.array([sample_catch_state(rng, CATCH_BOX)[0] for _ in range(n)])
-
-
-HANDOVER_DEG = 20.0   # the client's catch angle
-
-
-def handover_states(n, seed=CATCH_SEED, catch_deg=HANDOVER_DEG):
-    """States where the energy swing-up first enters the hand-over window.
-
-    The arm angle is wrapped to [-pi, pi), as the hardware client does before
-    calling the policy. Returns a list of (x, memory, obs) snapshots.
-    """
-    bank = generate_bank(n, seed, catch_deg)
-    snaps = []
-    for x, memory, obs in zip(bank['x'], bank['memory'], bank['obs']):
-        x, memory, obs = x.copy(), memory.copy(), obs.copy()
-        shift = wrap(obs[0]) - obs[0]
-        x[0] += shift
-        memory[0][0] += shift
-        obs[0] += shift
-        snaps.append((x, memory, obs))
-    return snaps
-
-
-def rollout(controller, seed, clip10=False, start=None, duration=None):
-    core = make_env(**({'duration': duration} if duration else {}))
-    env = VoltageClip(core, 10.0) if clip10 else core
-    if start is None:
-        obs, _ = core.reset(seed=seed)
-    elif isinstance(start, tuple):          # full snapshot (x, estimator memory, obs)
-        obs = restore_snapshot(core, *start)
-    else:
-        x = np.asarray(start, float)
-        obs = restore_snapshot(core, x, x.reshape(2, 2).copy(), x.copy())
-    rows = dict(t=[], theta=[], theta_dot=[], alpha=[], alpha_dot=[], action=[], voltage=[], reward=[])
-
-    def log(o, t, a, v, r):
-        for k, val in zip(('t', 'theta', 'theta_dot', 'alpha', 'alpha_dot', 'action', 'voltage', 'reward'),
-                          (t, o[0], o[1], wrap(o[2]), o[3], a, v, r)):
-            rows[k].append(float(val))
-
-    log(obs, 0.0, 0.0, 0.0, 0.0)
-    while True:
-        a = float(controller(obs.copy()))
-        obs, r, term, trunc, info = env.step(a)
-        log(obs, info['time_s'], a, info['voltage_applied'], r)
-        if term or trunc:
-            break
-    traj = {k: np.array(v) for k, v in rows.items()}
-    traj.update(reason=info['reason'], survival_s=float(core.elapsed))
-    return traj
-
-
-def metrics(traj):
-    rms = lambda x: float(np.sqrt(np.mean(np.square(x))))
-    return dict(success=traj['reason'] == 'time_limit', survival_s=traj['survival_s'],
-                reason=traj['reason'], **{'return': float(np.sum(traj['reward']))},
-                rms_alpha_deg=float(np.degrees(rms(traj['alpha']))),
-                rms_theta_deg=float(np.degrees(rms(traj['theta']))),
-                rms_voltage=rms(traj['voltage'][1:]) if len(traj['voltage']) > 1 else 0.0,
-                max_alpha_deg=float(np.degrees(np.max(np.abs(traj['alpha'])))),
-                max_theta_deg=float(np.degrees(np.max(np.abs(traj['theta'])))),
-                max_voltage=float(np.max(np.abs(traj['voltage']))))
+def group_label(label):
+    return re.sub(r'_s\d+$', '', label)
 
 
 def parse_seeds(text):
@@ -111,44 +38,87 @@ def parse_seeds(text):
     return list(range(int(lo), int(hi or lo) + 1))
 
 
+def parse_controllers(items):
+    specs = []
+    for item in items:
+        label, sep, path = item.partition('=')
+        if not sep and label != 'baseline':
+            raise ValueError(f'{item!r}: use baseline or LABEL=path/to/actor.json')
+        specs.append((label, path or None))
+    return specs
+
+
+def make_controller(spec):
+    label, path = spec
+    if path is None:
+        return BaselineController(**BASELINE)
+    meta = json.loads(Path(path).read_text()).get('meta', {})
+    return SacController(PurePolicy(path), period=meta.get('period', 10), history=meta.get('history', 2))
+
+
+def _run(job):
+    spec, delay_ms, seeds, duration = job
+    ctrl = make_controller(spec)
+    records, first = [], None
+    for seed in seeds:
+        traj = run_episode(ctrl, seed, delay_ms // 2, duration)
+        records.append(dict(controller=spec[0], group=group_label(spec[0]), seed=seed, delay_ms=delay_ms,
+                            **episode_metrics(traj)))
+        if first is None:
+            first = pd.DataFrame({k: v for k, v in traj.items() if hasattr(v, 'shape')})
+    return spec[0], delay_ms, records, first
+
+
+def summarize(df, by):
+    g = df.assign(success=df.success.astype(float)).groupby(by, sort=False)
+    out = g[METRICS].mean()
+    std = g[METRICS].std(ddof=0).add_suffix('_std')
+    counts = g.agg(n_success=('success', 'sum'), n=('success', 'size'))
+    return pd.concat([out, std, counts], axis=1).reset_index()
+
+
+def select_actor(per_seed, group='sac_delay', max_delay_ms=40):
+    df = per_seed[(per_seed.controller.map(group_label) == group) & (per_seed.delay_ms <= max_delay_ms)]
+    score = df.groupby('controller').agg(success=('success', 'mean'), t_up=('time_to_upright_s', 'mean'))
+    return score.sort_values(['success', 't_up'], ascending=[False, True]).index[0]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--controllers', nargs='+', default=['zero', 'random', 'lqr', 'sac'],
-                    help="zero random lqr sac, or label=path/to/actor.json")
+    ap.add_argument('--controllers', nargs='+', required=True)
+    ap.add_argument('--delays-ms', nargs='+', type=int, default=[0, 10, 20, 30, 40, 50, 60])
     ap.add_argument('--seeds', default='100-129')
-    ap.add_argument('--clip10', action='store_true', help='emulate the hardware +/-10 V clip')
-    ap.add_argument('--catch', type=int, default=0, help='start from N fixed catch-box states instead')
-    ap.add_argument('--handover', type=int, default=0,
-                    help='start from N simulated swing-up hand-over states instead')
     ap.add_argument('--duration', type=float, default=None)
+    ap.add_argument('--workers', type=int, default=os.cpu_count())
     ap.add_argument('--out', type=Path, required=True)
     args = ap.parse_args(argv)
-    args.out.mkdir(parents=True, exist_ok=True)
+    if any(d < 0 or d % 2 for d in args.delays_ms):
+        ap.error('--delays-ms must be non-negative multiples of 2 (the rig step is 2 ms)')
+    try:
+        specs = parse_controllers(args.controllers)
+    except ValueError as error:
+        ap.error(str(error))
     seeds = parse_seeds(args.seeds)
-    starts = [None] * len(seeds)
-    if args.catch:
-        starts, seeds = list(catch_states(args.catch)), list(range(args.catch))
-    elif args.handover:
-        starts, seeds = handover_states(args.handover), list(range(args.handover))
+    jobs = [(spec, d, seeds, args.duration) for spec in specs for d in args.delays_ms]
+    if args.workers > 1:
+        with ProcessPoolExecutor(args.workers) as pool:
+            results = list(pool.map(_run, jobs))
+    else:
+        results = [_run(job) for job in jobs]
+
+    args.out.mkdir(parents=True, exist_ok=True)
     records = []
-    for spec in args.controllers:
-        label, _, path = spec.partition('=')
-        for i, (seed, start) in enumerate(zip(seeds, starts)):
-            ctrl = make_controller(label if not path else 'model', seed=seed, model=path or None)
-            traj = rollout(ctrl, seed, clip10=args.clip10, start=start, duration=args.duration)
-            records.append(dict(controller=label, seed=seed, **metrics(traj)))
-            if i == 0:
-                pd.DataFrame({k: v for k, v in traj.items() if isinstance(v, np.ndarray)}).to_csv(
-                    args.out / f'traj_{label}.csv', index=False)
-        print(f'{label}: done', flush=True)
+    for label, delay_ms, recs, first in results:
+        records += recs
+        first.to_csv(args.out / f'traj_{label}_{delay_ms}ms.csv', index=False)
     df = pd.DataFrame(records)
     df.to_csv(args.out / 'metrics.csv', index=False)
-    cols = ['success', 'survival_s', 'return', 'rms_alpha_deg', 'rms_theta_deg', 'rms_voltage',
-            'max_alpha_deg', 'max_theta_deg', 'max_voltage']
-    summary = df.assign(success=df.success.astype(float)).groupby('controller', sort=False)[cols].agg(['mean', 'std'])
-    summary.to_csv(args.out / 'summary.csv')
-    with pd.option_context('display.width', 200, 'display.max_columns', 30):
-        print(summary.round(3))
+    summary = summarize(df, ['group', 'delay_ms'])
+    summary.to_csv(args.out / 'summary.csv', index=False)
+    summarize(df, ['controller', 'delay_ms']).to_csv(args.out / 'summary_per_seed.csv', index=False)
+    with pd.option_context('display.width', 200, 'display.max_columns', 20):
+        print(summary[['group', 'delay_ms', 'success', 'n_success', 'n', 'time_to_upright_s']].round(3)
+              .to_string(index=False))
 
 
 if __name__ == '__main__':

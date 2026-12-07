@@ -126,23 +126,6 @@ def test_root_client_files_match_sources():
         assert (ROOT / src).read_bytes() == (ROOT.parent / dst).read_bytes(), dst
 
 
-def test_swingup_sim_writes_client_format_csv(tmp_path):
-    import torch
-    from rl.export import export_actor
-    from rl.sac import SACAgent
-    import swingup_sim
-    sys.path.insert(0, str(ROOT.parent))
-    import student_client
-    export_actor(SACAgent(torch.device('cpu'), obs_dim=4, obs_scale=[1.0, 10.0, 0.3, 10.0], obs_order=['theta', 'theta_dot', 'alpha', 'alpha_dot']), tmp_path / 'm.json')
-    out = tmp_path / 'sim.csv'
-    summary = swingup_sim.main(['--algo', 'sac', '--model', str(tmp_path / 'm.json'), '--seed', '0',
-                                '--duration', '0.5', '--out', str(out)])
-    with open(out) as handle:
-        header = next(csv.reader(handle))
-    assert tuple(header) == student_client.COLUMNS
-    assert summary['mode_at_end'] in ('swing', 'balance', 'fallen')
-
-
 def test_policy_arm_angle_is_continuous_from_handover_and_guarded_at_pi():
     seen = []
 

@@ -1,74 +1,70 @@
-import numpy as np
+import math
+
+import pandas as pd
 import pytest
+import torch
 
-from evaluate import catch_states, make_controller, metrics, rollout
-
-
-def test_lqr_balances_seed_100():
-    traj = rollout(make_controller('lqr'), seed=100)
-    assert traj['reason'] == 'time_limit'
-    assert metrics(traj)['success'] is True
+import evaluate
+from rl.export import export_actor
+from rl.sac import SACAgent
 
 
-def test_zero_controller_metrics_finite_seed_100():
-    m = metrics(rollout(make_controller('zero'), seed=100))
-    assert all(np.isfinite(v) for k, v in m.items() if k not in ('success', 'reason'))
-    assert m['success'] is False, 'zero voltage should not balance (slide 23)'
+def test_group_label_pools_seeds():
+    assert evaluate.group_label('sac_delay_s2') == 'sac_delay'
+    assert evaluate.group_label('sac_nodelay_s0') == 'sac_nodelay'
+    assert evaluate.group_label('baseline') == 'baseline'
 
 
-def test_random_controller_is_reproducible():
-    a = rollout(make_controller('random', seed=100), seed=100, duration=0.2)
-    b = rollout(make_controller('random', seed=100), seed=100, duration=0.2)
-    assert np.array_equal(a['action'], b['action'])
+def test_select_actor_prefers_success_then_speed():
+    df = pd.DataFrame([
+        dict(controller='sac_delay_s0', delay_ms=0, success=1.0, time_to_upright_s=2.0),
+        dict(controller='sac_delay_s0', delay_ms=40, success=0.5, time_to_upright_s=3.0),
+        dict(controller='sac_delay_s1', delay_ms=0, success=1.0, time_to_upright_s=1.5),
+        dict(controller='sac_delay_s1', delay_ms=40, success=0.9, time_to_upright_s=2.5),
+        dict(controller='sac_delay_s2', delay_ms=0, success=1.0, time_to_upright_s=1.0),
+        dict(controller='sac_delay_s2', delay_ms=40, success=0.9, time_to_upright_s=2.0),
+        dict(controller='sac_delay_s2', delay_ms=60, success=0.0, time_to_upright_s=math.nan),  # outside band
+        dict(controller='sac_nodelay_s0', delay_ms=0, success=1.0, time_to_upright_s=0.5),
+    ])
+    assert evaluate.select_actor(df, group='sac_delay', max_delay_ms=40) == 'sac_delay_s2'
 
 
-def test_clip10_limits_voltage():
-    traj = rollout(lambda obs: 1.0, seed=100, clip10=True, duration=0.05)
-    assert np.max(np.abs(traj['voltage'])) <= 10.0 + 1e-9
+def test_parse_controller_specs(tmp_path):
+    export_actor(SACAgent(torch.device('cpu')), tmp_path / 'a.json', dict(period=10, history=2))
+    specs = evaluate.parse_controllers(['baseline', f'sac_delay_s0={tmp_path / "a.json"}'])
+    assert [s[0] for s in specs] == ['baseline', 'sac_delay_s0']
+    ctrl = evaluate.make_controller(specs[1])
+    assert ctrl.period == 10 and ctrl.history == 2
 
 
-def test_metrics_values_on_constructed_trajectory():
-    t = np.arange(4) * 0.002
-    traj = dict(t=t, theta=np.array([0.0, 0.1, -0.1, 0.0]), theta_dot=np.zeros(4),
-                alpha=np.radians([1.0, -1.0, 1.0, -1.0]), alpha_dot=np.zeros(4),
-                action=np.zeros(4), voltage=np.array([3.0, -3.0, 3.0, -3.0]),
-                reward=np.array([0.0, -1.0, -1.0, -1.0]), reason='time_limit', survival_s=0.006)
-    m = metrics(traj)
-    assert m['rms_alpha_deg'] == pytest.approx(1.0)
-    assert m['rms_voltage'] == pytest.approx(3.0)
-    assert m['max_theta_deg'] == pytest.approx(np.degrees(0.1))
-    assert m['return'] == pytest.approx(-3.0)
-    assert m['success'] is True
+def test_evaluate_cli_writes_outputs(tmp_path):
+    out = tmp_path / 'ev'
+    evaluate.main(['--controllers', 'baseline', '--delays-ms', '0', '20', '--seeds', '100-101',
+                   '--duration', '1.0', '--workers', '1', '--out', str(out)])
+    metrics = pd.read_csv(out / 'metrics.csv')
+    assert len(metrics) == 4
+    assert {'controller', 'group', 'seed', 'delay_ms', 'success', 'time_to_upright_s', 'rms_alpha_last5_deg',
+            'rms_voltage', 'max_theta_deg', 'reason'} <= set(metrics.columns)
+    summary = pd.read_csv(out / 'summary.csv')
+    assert list(summary.delay_ms) == [0, 20] and set(summary.group) == {'baseline'}
+    assert {'success', 'success_std', 'n_success', 'n', 'time_to_upright_s', 'time_to_upright_s_std'} <= set(summary.columns)
+    assert (out / 'summary_per_seed.csv').exists()
+    for d in (0, 20):
+        traj = pd.read_csv(out / f'traj_baseline_{d}ms.csv')
+        assert {'t', 'alpha', 'theta', 'voltage_cmd', 'voltage_applied', 'voltage_limit'} <= set(traj.columns)
+        assert len(traj) == 500
 
 
-def test_catch_states_fixed_and_in_box():
-    a, b = catch_states(30), catch_states(30)
-    assert np.array_equal(a, b) and a.shape == (30, 4)
+def test_all_controllers_see_same_starts(tmp_path):
+    export_actor(SACAgent(torch.device('cpu')), tmp_path / 'a.json', dict(period=10, history=2))
+    out = tmp_path / 'ev'
+    evaluate.main(['--controllers', 'baseline', f'x_s0={tmp_path / "a.json"}', '--delays-ms', '0', '10',
+                   '--seeds', '100', '--duration', '0.1', '--workers', '1', '--out', str(out)])
+    first = [pd.read_csv(out / f'traj_{c}_{d}ms.csv').iloc[0][['theta', 'alpha']].tolist()
+             for c in ('baseline', 'x_s0') for d in (0, 10)]
+    assert all(row == pytest.approx(first[0]) for row in first)
 
 
-def test_rollout_from_catch_state_starts_there():
-    x = catch_states(1)[0]
-    traj = rollout(make_controller('zero'), seed=0, start=x, duration=0.01)
-    assert np.allclose([traj['theta'][0], traj['alpha'][0]], [x[0], x[2]])
-
-
-def test_handover_states_are_swingup_arrivals_with_wrapped_arm():
-    from evaluate import handover_states
-    snaps = handover_states(3, seed=5)
-    assert len(snaps) == 3
-    for x, memory, obs in snaps:
-        assert abs(x[0]) <= np.pi and abs(obs[0]) <= np.pi       # arm angle wrapped like the client does
-        assert abs(obs[2]) < np.radians(20.0)                     # inside the 20 deg hand-over window
-
-
-def test_rollout_from_handover_snapshot_starts_there():
-    from evaluate import handover_states
-    x, memory, obs = handover_states(1, seed=5)[0]
-    traj = rollout(make_controller('zero'), seed=0, start=(x, memory, obs), duration=0.01)
-    assert np.allclose([traj['theta'][0], traj['alpha_dot'][0]], [obs[0], obs[3]])
-
-
-def test_rollout_from_catch_state_has_no_velocity_transient():
-    x = catch_states(3)[2]
-    traj = rollout(make_controller('zero'), seed=0, start=x, duration=0.01)
-    assert abs(traj['theta_dot'][1] - x[1]) < 0.5 and abs(traj['alpha_dot'][1] - x[3]) < 0.5
+def test_delays_must_be_even(tmp_path):
+    with pytest.raises(SystemExit):
+        evaluate.main(['--controllers', 'baseline', '--delays-ms', '5', '--out', str(tmp_path / 'x')])
