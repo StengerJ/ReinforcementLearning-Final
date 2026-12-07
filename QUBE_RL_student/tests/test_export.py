@@ -9,9 +9,6 @@ import torch
 from rl.export import export_actor
 from rl.pure_policy import PurePolicy
 from rl.sac import SACAgent
-from rl.common import OBS_SCALE
-
-OLD_ORDER = ['theta', 'theta_dot', 'alpha', 'alpha_dot']
 
 CPU = torch.device('cpu')
 
@@ -47,24 +44,6 @@ def test_pure_policy_is_stdlib_only():
         elif isinstance(node, ast.ImportFrom):
             mods.add((node.module or '').split('.')[0])
     assert mods <= {'json', 'math'}
-
-
-def test_student_policy_loads_selected_algo(tmp_path, monkeypatch):
-    import student_policy
-    export_actor(SACAgent(CPU, obs_dim=4, obs_scale=OBS_SCALE, obs_order=OLD_ORDER), tmp_path / 'sac_actor.json')
-    monkeypatch.setattr(student_policy, 'MODEL_DIR', tmp_path)
-    pol = student_policy.Policy(algo='sac')
-    pol.reset()
-    a = pol.act(np.array([0.0, 0.0, 0.05, 0.0]))
-    assert -1.0 <= a <= 1.0 and pol.algo == 'sac'
-
-
-def test_student_policy_reads_env_var(tmp_path, monkeypatch):
-    import student_policy
-    export_actor(SACAgent(CPU), tmp_path / 'sac_actor.json')
-    monkeypatch.setattr(student_policy, 'MODEL_DIR', tmp_path)
-    monkeypatch.setenv('QUBE_ALGO', 'sac')
-    assert student_policy.Policy().algo == 'sac'
 
 
 def test_pure_policy_inference_time(tmp_path):

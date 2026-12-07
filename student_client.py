@@ -1,76 +1,96 @@
 #!/usr/bin/env python3
-"""QUBE-Servo 3 client: supplied energy swing-up, then a learned balance policy.
+"""QUBE-Servo 3 client: SAC swing-up and balance from hanging down (or the baseline).
 
-    py -3 -B .\student_client.py --algo sac
+    py -3 -B student_client.py                 # deployed SAC actor, client_models/sac_actor.json
+    py -3 -B student_client.py --baseline      # retuned energy swing-up + LQR, for comparison
+    py -3 -B student_client.py --duration 20
 
-Standard library only. Keep beside qube_connection.py, qube_modes.py,
+Standard library only. Keep beside qube_connection.py, qube_controllers.py,
 pure_policy.py and client_models/. Hardware runs only with instructor approval.
-Modes: swing (carter_example.py energy law) -> balance (learned actor, entered at
-|alpha| <= --catch-deg) -> fallen (0 V at |alpha| > 45 deg; --reswing swings again).
-Writes student_run_<algo>_<timestamp>.csv after stopping.
+
+The SAC policy decides every 10 new samples (20 ms) and its command is held in
+between, exactly as in training. ARM GUARD: if the arm angle leaves +/-pi at any
+time (swing-up included) the client sends 0 V and stops. Voltages are clipped to
+the server's current limit (15 V, then 10 V once upright has been seen).
+Writes student_run_<controller>_<timestamp>.csv after stopping; its
+command_age_s column lets compare_hardware.py estimate the real loop delay.
 """
 import argparse
 import csv
+import json
+import math
 import os
 import time
 
 from qube_connection import QubeConnection
-from qube_modes import ModeController
+from qube_controllers import BASELINE, FEATURE_ORDER, BaselineController, SacController
 from pure_policy import PurePolicy
 
 SERVER_IP = '10.50.3.114'
 PORT = 5005
-DURATION_S = 120
-MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'client_models')
+DURATION_S = 30
+ARM_LIMIT = math.pi
+MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'client_models', 'sac_actor.json')
 COLUMNS = ('client_elapsed_s', 'sample_id', 'server_time_s', 'theta', 'theta_dot', 'alpha', 'alpha_dot',
-           'mode', 'action', 'voltage_sent', 'applied_voltage', 'voltage_limit', 'new_sample')
+           'action', 'voltage_sent', 'applied_voltage', 'voltage_limit', 'command_age_s', 'new_sample')
 
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--algo', choices=('sac',), required=True)
-    ap.add_argument('--model', default=None, help='actor JSON (default client_models/<algo>_actor.json)')
-    ap.add_argument('--authority', type=float, default=1.0, help='scale on the learned voltage, (0, 1]')
-    ap.add_argument('--catch-deg', type=float, default=20.0)
-    ap.add_argument('--reswing', action='store_true', help='swing up again after a fall (default: 0 V)')
+    ap.add_argument('--model', default=MODEL, help='exported SAC actor JSON')
+    ap.add_argument('--baseline', action='store_true', help='run the energy swing-up + LQR baseline instead')
     ap.add_argument('--duration', type=float, default=DURATION_S)
     ap.add_argument('--server-ip', default=SERVER_IP)
     ap.add_argument('--port', type=int, default=PORT)
     return ap.parse_args(argv)
 
 
-def main(argv=None):
-    args = parse_args(argv)
-    policy = PurePolicy(args.model or os.path.join(MODEL_DIR, args.algo + '_actor.json'))
-    if policy.algo != args.algo:
-        raise ValueError('Model file is for %s, not %s.' % (policy.algo, args.algo))
+def make_controller(args):
+    if args.baseline:
+        return 'baseline', BaselineController(**BASELINE)
+    with open(args.model) as handle:
+        doc = json.load(handle)
+    if doc.get('obs_order') != FEATURE_ORDER:
+        raise ValueError('Model inputs %s do not match the controller features %s.'
+                         % (doc.get('obs_order'), FEATURE_ORDER))
+    meta = doc.get('meta', {})
+    policy = PurePolicy(args.model)
     t0 = time.perf_counter()
     for _ in range(200):
-        policy.act([0.0, 0.0, 0.05, 0.0])
-    print('Policy %s loaded; inference %.0f us/call.' % (args.algo, (time.perf_counter() - t0) / 200 * 1e6), flush=True)
-    controller = ModeController(policy, catch_deg=args.catch_deg, authority=args.authority, reswing=args.reswing)
+        policy.act([0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0])
+    print('SAC actor loaded; inference %.0f us/call.' % ((time.perf_counter() - t0) / 200 * 1e6), flush=True)
+    return 'sac', SacController(policy, period=meta.get('period', 10), history=meta.get('history', 2))
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    name, controller = make_controller(args)
     rows = []
-    log_name = time.strftime('student_run_%s_%%Y%%m%%d_%%H%%M%%S.csv' % args.algo)
-    print('Starting swing-up. Ctrl+C stops the client.', flush=True)
+    log_name = time.strftime('student_run_%s_%%Y%%m%%d_%%H%%M%%S.csv' % name)
+    print('Starting %s from hanging down. Ctrl+C stops the client.' % name, flush=True)
     try:
         with QubeConnection(args.server_ip, args.port) as qube:
             start = time.perf_counter()
             while time.perf_counter() - start < args.duration:
                 state = qube.receive()
-                theta = state['theta']
-                theta_dot = state['theta_dot']
-                alpha = state['alpha']
-                alpha_dot = state['alpha_dot']
-                voltage_limit = state['voltage_limit']
-                new_sample = state.get('new_sample', True)
-
-                voltage, mode = controller.step(theta, theta_dot, alpha, alpha_dot, voltage_limit,
-                                                dt=state.get('measurement_dt', state['dt']),
-                                                new_sample=new_sample)
+                m = dict(theta=state['theta'], theta_dot=state['theta_dot'], alpha=state['alpha'],
+                         alpha_dot=state['alpha_dot'], voltage_limit=state['voltage_limit'],
+                         new_sample=state.get('new_sample', True),
+                         measurement_dt=state.get('measurement_dt', state['dt']))
+                guard = abs(m['theta']) > ARM_LIMIT
+                if guard:
+                    voltage = 0.0
+                else:
+                    voltage = controller.step(m)
+                    voltage = max(-m['voltage_limit'], min(m['voltage_limit'], voltage))
                 qube.send_voltage(voltage)
-                rows.append((time.perf_counter() - start, state['sample_id'], state['time_s'], theta, theta_dot,
-                             alpha, alpha_dot, mode, controller.last_action, voltage,
-                             state['applied_voltage'], voltage_limit, int(new_sample)))
+                rows.append((time.perf_counter() - start, state['sample_id'], state['time_s'], m['theta'],
+                             m['theta_dot'], m['alpha'], m['alpha_dot'], controller.last_action, voltage,
+                             state['applied_voltage'], m['voltage_limit'], state.get('command_age_s', ''),
+                             int(m['new_sample'])))
+                if guard:
+                    print('ARM GUARD: |theta| > pi; sent 0 V and stopping.', flush=True)
+                    break
     finally:
         if rows:
             with open(log_name, 'w', newline='') as handle:
