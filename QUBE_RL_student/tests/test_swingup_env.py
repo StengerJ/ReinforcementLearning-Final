@@ -102,3 +102,11 @@ def test_reward_override_reaches_env():
     assert env.reward_cfg['bonus'] == 0.0 and env.reward_cfg['w_theta'] == DEFAULT_REWARD['w_theta']
     with pytest.raises(KeyError):
         SwingUpEnv(reward_cfg=dict(nonsense=1.0))
+
+
+def test_step_reports_every_rig_measurement():
+    env = SwingUpEnv()
+    env.reset(seed=0)
+    obs, r, term, trunc, info = env.step(0.2)
+    assert len(info['alphas']) == len(info['thetas']) == len(info['applied_voltages']) == 10
+    assert info['alphas'][-1] == env.m['alpha'] and info['thetas'][-1] == env.m['theta']

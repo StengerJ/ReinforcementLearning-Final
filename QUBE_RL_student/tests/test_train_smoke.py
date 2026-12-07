@@ -1,93 +1,59 @@
 import csv
 import json
-import subprocess
-import sys
-from pathlib import Path
 
-import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+import train
+from rl.controllers import FEATURE_ORDER
+
+FAST = ['--warmup', '200', '--eval-every', '300', '--eval-episodes', '1', '--eval-duration', '0.2',
+        '--episode-duration', '0.6', '--batch', '32', '--device', 'cpu', '--threads', '1']
 
 
-@pytest.mark.parametrize('algo', ['sac'])
-def test_train_smoke_writes_all_outputs(algo, tmp_path):
-    out = tmp_path / f'{algo}_s0'
-    cmd = [sys.executable, str(ROOT / 'train.py'), '--algo', algo, '--seed', '0', '--steps', '3000',
-           '--eval-every', '1500', '--warmup', '500', '--eval-episodes', '1', '--eval-duration', '0.5',
-           '--out', str(out), '--device', 'cpu']
-    subprocess.run(cmd, check=True, cwd=ROOT, timeout=600)
+def rows(path):
+    with open(path) as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_train_smoke_writes_all_outputs(tmp_path):
+    out = tmp_path / 'run'
+    train.main(['--seed', '0', '--steps', '600', '--delay-max-ms', '0', '--out', str(out)] + FAST)
     for name in ('config.json', 'train_log.csv', 'eval_log.csv', 'best_actor.json',
                  'final_actor.json', 'checkpoint.pt'):
         assert (out / name).exists(), name
-    with open(out / 'eval_log.csv') as handle:
-        rows = list(csv.DictReader(handle))
-    assert len(rows) == 2
     cfg = json.loads((out / 'config.json').read_text())
-    assert cfg['algo'] == algo and cfg['gamma'] == 0.999 and cfg['seed'] == 0
+    assert cfg['delay_max_ms'] == 0 and cfg['reward']['bonus'] == 1.0 and cfg['gamma'] == 0.99
+    ev = rows(out / 'eval_log.csv')
+    assert [r['step'] for r in ev] == ['300', '300', '600', '600']      # d=0 and d=max (both 0 here)
+    assert set(ev[0]) == {'step', 'delay_ms', 'mean_return', 'success_rate', 'wall_s'}
 
 
-def test_ablation_reward_matches_supplied_when_weight_default():
-    sys.path.insert(0, str(ROOT))
-    from train import shaped_reward
-    from rl.envs import make_env
-    env = make_env()
-    obs, info = env.reset(seed=3)
-    prev_t = info['time_s']
-    for _ in range(50):
-        obs, r, term, trunc, info = env.step(0.3)
-        r2 = shaped_reward(obs, info, term, prev_t, theta_weight=0.05)
-        prev_t = info['time_s']
-        assert r2 == pytest.approx(r, rel=1e-9, abs=1e-12)
-    obs, r, term, trunc, info = env.step(0.3)
-    assert shaped_reward(obs, info, term, prev_t, theta_weight=0.5) <= r
+def test_delay_flag_reaches_env(tmp_path):
+    out = tmp_path / 'run'
+    train.main(['--seed', '1', '--steps', '900', '--delay-max-ms', '40', '--out', str(out)] + FAST)
+    delays = {int(r['delay_ms']) for r in rows(out / 'train_log.csv')}
+    assert delays <= set(range(0, 41, 2)) and delays != {0}
+    assert {int(r['delay_ms']) for r in rows(out / 'eval_log.csv')} == {0, 40}
 
 
-def test_repeat_step_accumulates_discounted_reward():
-    sys.path.insert(0, str(ROOT))
-    from train import repeat_step
-    from rl.envs import make_env
-    e1, e2 = make_env(), make_env()
-    e1.reset(seed=5)
-    e2.reset(seed=5)
-    obs, R, term, trunc, info, n, t_prev = repeat_step(e1, 0.2, k=4, gamma=0.9, prev_time=0.0, theta_weight=0.05)
-    rs = [e2.step(0.2)[1] for _ in range(4)]
-    assert n == 4 and not term
-    assert R == pytest.approx(sum(r * 0.9 ** i for i, r in enumerate(rs)))
-    assert np.array_equal(obs, e2.obs)
-
-
-def test_repeat_step_stops_at_termination():
-    sys.path.insert(0, str(ROOT))
-    from train import repeat_step
-    from rl.envs import make_env
-    env = make_env()
-    env.reset(seed=5)
-    obs, R, term, trunc, info, n, _ = repeat_step(env, 1.0, k=100000, gamma=0.999, prev_time=0.0, theta_weight=0.05)
-    assert term and n < 100000 and R < -9.0
-
-
-def test_catch_box_flag_reaches_config_and_sampler(tmp_path, monkeypatch):
-    import train
-    seen = {}
-    real = train.TrainingResetSampler
-
-    def spy(rng, **kw):
-        seen.update(kw)
-        return real(rng, **kw)
-
-    monkeypatch.setattr(train, 'TrainingResetSampler', spy)
-    out = tmp_path / 'wide'
-    train.main(['--algo', 'sac', '--steps', '200', '--warmup', '100', '--eval-every', '100000',
-                '--catch-box', '2.5', '4', '0.35', '12', '--device', 'cpu', '--out', str(out)])
-    assert list(seen['box']) == [2.5, 4.0, 0.35, 12.0]
-    assert json.loads((out / 'config.json').read_text())['catch_box'] == [2.5, 4.0, 0.35, 12.0]
-
-
-def test_action_repeat_must_divide_episode_length(tmp_path, capsys):
-    import train
+def test_delay_ms_must_be_even(tmp_path, capsys):
     with pytest.raises(SystemExit):
-        train.main(['--algo', 'sac', '--steps', '100', '--action-repeat', '3', '--device', 'cpu',
-                    '--out', str(tmp_path / 'x')])
-    assert '--action-repeat must divide' in capsys.readouterr().err
+        train.main(['--steps', '10', '--delay-max-ms', '5', '--out', str(tmp_path / 'x')])
+    assert 'multiple of 2' in capsys.readouterr().err
     assert not (tmp_path / 'x').exists()
+
+
+def test_reward_override_is_recorded(tmp_path):
+    out = tmp_path / 'run'
+    train.main(['--steps', '300', '--delay-max-ms', '0', '--reward', 'bonus=0.5', 'w_u=0.1',
+                '--out', str(out)] + FAST)
+    cfg = json.loads((out / 'config.json').read_text())
+    assert cfg['reward']['bonus'] == 0.5 and cfg['reward']['w_u'] == 0.1
+
+
+def test_exported_actor_has_feature_order(tmp_path):
+    out = tmp_path / 'run'
+    train.main(['--steps', '300', '--delay-max-ms', '0', '--out', str(out)] + FAST)
+    doc = json.loads((out / 'best_actor.json').read_text())
+    assert doc['obs_order'] == FEATURE_ORDER
+    assert doc['meta']['period'] == 10 and doc['meta']['history'] == 2

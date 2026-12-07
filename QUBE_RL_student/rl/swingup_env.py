@@ -63,10 +63,12 @@ class SwingUpEnv:
     def step(self, action):
         a = float(np.clip(np.asarray(action, float).reshape(-1)[0], -1.0, 1.0))
         volts = ACTION_TO_VOLTAGE * a
-        reward, applied = 0.0, []
+        reward, applied, alphas, thetas = 0.0, [], [], []
         for _ in range(self.period):
             self.m, info = self.rig.step(volts)
             applied.append(info['applied_voltage'])
+            alphas.append(self.m['alpha'])
+            thetas.append(self.m['theta'])
             reward += step_reward(self.m, info['applied_voltage'], self.rig.ts, self.reward_cfg)
             if info['terminated'] or info['truncated']:
                 break
@@ -75,5 +77,5 @@ class SwingUpEnv:
             reward -= self.reward_cfg['failure_penalty']
         if self.history:
             self.actions = [a] + self.actions[:-1]
-        info.update(applied_voltages=applied, t=self.rig.t)
+        info.update(applied_voltages=applied, alphas=alphas, thetas=thetas, t=self.rig.t)
         return np.array(features(self.m, self.actions)), reward, terminated, truncated, info
