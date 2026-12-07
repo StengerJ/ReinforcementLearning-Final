@@ -7,9 +7,9 @@ delay is fixed within an episode and drawn from U{0..delay_max_steps} at each
 reset. Observation: features(measurement, previous actions), never the delay.
 
 Reward, per rig step of length ts, on the measured state:
-    ts * (cos a - w_theta th^2 - w_theta_dot thd^2 - w_alpha_dot ad^2 - w_u (V/15)^2
-          + bonus [|a| < 10 deg])
-The pendulum-speed term makes spinning through upright (a local optimum the
+    ts * (cos a - w_theta th^2 - w_theta_dot thd^2 - w_alpha_dot ad^2
+          - w_spin ad^2 (1 + cos a)/2 - w_u (V/15)^2 + bonus [|a| < 10 deg])
+The pendulum-speed terms make spinning through upright (a local optimum the
 first pilot found: the pendulum has no damping) worth less than balancing.
 summed over the decision, minus failure_penalty on termination (arm limit or
 speed guard). The bootstrap mask is `terminated` only.
@@ -21,7 +21,7 @@ import numpy as np
 from .controllers import ACTION_TO_VOLTAGE, features
 from .rig import Rig, swingup_start
 
-DEFAULT_REWARD = dict(w_theta=0.1, w_theta_dot=0.001, w_alpha_dot=0.005, w_u=0.05, bonus=1.0,
+DEFAULT_REWARD = dict(w_theta=0.1, w_theta_dot=0.001, w_alpha_dot=0.005, w_spin=0.0, w_u=0.05, bonus=1.0,
                       failure_penalty=10.0)
 BONUS_DEG = 10.0
 
@@ -29,7 +29,8 @@ BONUS_DEG = 10.0
 def step_reward(m, applied_v, ts, cfg):
     u = applied_v / ACTION_TO_VOLTAGE
     r = (math.cos(m['alpha']) - cfg['w_theta'] * m['theta'] ** 2 - cfg['w_theta_dot'] * m['theta_dot'] ** 2
-         - cfg['w_alpha_dot'] * m['alpha_dot'] ** 2 - cfg['w_u'] * u * u)
+         - cfg['w_alpha_dot'] * m['alpha_dot'] ** 2
+         - cfg['w_spin'] * m['alpha_dot'] ** 2 * (1 + math.cos(m['alpha'])) / 2 - cfg['w_u'] * u * u)
     if abs(m['alpha']) < math.radians(BONUS_DEG):
         r += cfg['bonus']
     return ts * r

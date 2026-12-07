@@ -118,3 +118,11 @@ def test_step_reports_every_rig_measurement():
     obs, r, term, trunc, info = env.step(0.2)
     assert len(info['alphas']) == len(info['thetas']) == len(info['applied_voltages']) == 10
     assert info['alphas'][-1] == env.m['alpha'] and info['thetas'][-1] == env.m['theta']
+
+
+def test_spin_penalty_only_near_upright():
+    cfg = dict(DEFAULT_REWARD, w_alpha_dot=0.0, w_spin=0.02, w_theta=0.0, w_theta_dot=0.0, w_u=0.0, bonus=0.0)
+    top = dict(theta=0.0, theta_dot=0.0, alpha=0.0, alpha_dot=10.0)
+    bottom = dict(theta=0.0, theta_dot=0.0, alpha=math.pi, alpha_dot=10.0)
+    assert step_reward(top, 0.0, 0.002, cfg) == pytest.approx(0.002 * (1.0 - 0.02 * 100.0))
+    assert step_reward(bottom, 0.0, 0.002, cfg) == pytest.approx(0.002 * -1.0)
