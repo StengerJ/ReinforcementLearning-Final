@@ -37,6 +37,19 @@ def test_metrics_failure_when_never_within_10_deg():
     assert m['success'] is False and math.isnan(m['time_to_upright_s'])
 
 
+def test_metrics_pass_through_at_the_end_is_not_success():
+    t = np.arange(5000) * TS
+    alpha = np.where(t < 9.6, 180.0, 5.0)             # swings into the band 0.4 s before the end
+    m = episode_metrics(trace(alpha))
+    assert m['success'] is False and math.isnan(m['time_to_upright_s'])
+
+
+def test_metrics_success_needs_2s_of_hold():
+    t = np.arange(5000) * TS
+    alpha = np.where(t < 7.9, 180.0, 5.0)             # held for 2.1 s
+    assert episode_metrics(trace(alpha))['success'] is True
+
+
 def test_metrics_failure_on_termination():
     m = episode_metrics(trace(np.full(300, 2.0), reason='arm_limit'))
     assert m['success'] is False and m['reason'] == 'arm_limit'

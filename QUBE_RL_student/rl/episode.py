@@ -11,6 +11,7 @@ import numpy as np
 from .rig import Rig
 
 REACH_DEG, HOLD_DEG = 10.0, 20.0
+MIN_HOLD_S = 2.0      # the final stretch inside HOLD_DEG must last this long (no end-of-episode pass-throughs)
 
 
 def run_episode(controller, seed, delay_steps, duration=None, state=None):
@@ -41,8 +42,9 @@ def episode_metrics(traj):
     outside = np.flatnonzero(alpha > HOLD_DEG)
     start = 0 if outside.size == 0 else int(outside[-1]) + 1
     held = alpha[start:]
-    success = bool(traj['reason'] == 'time_limit' and held.size > 0 and held.min() <= REACH_DEG)
     end = t[-1] + (t[1] - t[0] if len(t) > 1 else 0.0)
+    success = bool(traj['reason'] == 'time_limit' and held.size > 0 and held.min() <= REACH_DEG
+                   and end - t[start] >= MIN_HOLD_S - 1e-9)
     last5 = t >= end - 5.0 - 1e-9
     rms = lambda x: float(np.sqrt(np.mean(np.square(x)))) if len(x) else 0.0
     return dict(success=success,

@@ -222,7 +222,9 @@ pendulum should arrive slowly enough for LQR to catch it inside the arm limit.
 - **Conditions**: delays {0, 10, 20, 30, 40, 50, 60} ms ×
   {baseline, `sac_nodelay` s0–s2, `sac_delay` s0–s2}.
 - **Success**: within the 10 s episode the pendulum reaches |α| ≤ 10° and then
-  stays within |α| ≤ 20° until the end, with the episode not terminated.
+  stays within |α| ≤ 20° until the end, for at least the last 2 s, with the episode
+  not terminated. *(Added during execution: without the 2 s minimum, a pendulum
+  swinging through upright in the last fraction of a second counted as a success.)*
 - **Time to upright**: the first time after which the pendulum stays within
   |α| ≤ 20° until the end. It is undefined (excluded and counted) for failed
   episodes.
