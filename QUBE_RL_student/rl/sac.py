@@ -5,7 +5,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .common import OBS_SCALE, mlp, soft_update
+from .common import mlp, soft_update
+from .controllers import FEATURE_ORDER, FEATURE_SCALE
 
 LOG_STD_MIN, LOG_STD_MAX = -20.0, 2.0
 
@@ -14,12 +15,19 @@ class SACAgent:
     algo = 'sac'
 
     def __init__(self, device, gamma=0.999, tau=0.005, lr=3e-4, actor_hidden=(64, 64),
-                 critic_hidden=(256, 256), target_entropy=-1.0, init_alpha=0.2):
+                 critic_hidden=(256, 256), target_entropy=-1.0, init_alpha=0.2, obs_dim=7,
+                 obs_scale=None, obs_order=None):
         self.device, self.gamma, self.tau = device, gamma, tau
         self.target_entropy = target_entropy
-        self.scale = torch.as_tensor(OBS_SCALE, dtype=torch.float32, device=device)
-        self.actor = mlp(4, 2, actor_hidden).to(device)        # -> (mean, log_std)
-        self.q1, self.q2 = mlp(5, 1, critic_hidden).to(device), mlp(5, 1, critic_hidden).to(device)
+        self.obs_dim = int(obs_dim)
+        self.obs_scale = [float(v) for v in (FEATURE_SCALE if obs_scale is None else obs_scale)]
+        self.obs_order = list(FEATURE_ORDER if obs_order is None else obs_order)
+        if not len(self.obs_scale) == len(self.obs_order) == self.obs_dim:
+            raise ValueError('obs_scale and obs_order must have obs_dim entries')
+        self.scale = torch.as_tensor(self.obs_scale, dtype=torch.float32, device=device)
+        self.actor = mlp(self.obs_dim, 2, actor_hidden).to(device)        # -> (mean, log_std)
+        self.q1 = mlp(self.obs_dim + 1, 1, critic_hidden).to(device)
+        self.q2 = mlp(self.obs_dim + 1, 1, critic_hidden).to(device)
         self.q1_target, self.q2_target = copy.deepcopy(self.q1), copy.deepcopy(self.q2)
         self.log_alpha = torch.tensor([np.log(init_alpha)], dtype=torch.float32,
                                       device=device, requires_grad=True)

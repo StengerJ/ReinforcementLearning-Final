@@ -19,7 +19,7 @@ import numpy as np
 import torch
 
 from qube_sim import wrap
-from rl.common import ReplayBuffer, get_device, set_seed
+from rl.common import OBS_SCALE, ReplayBuffer, get_device, set_seed
 from rl.envs import VoltageClip, make_env
 from rl.export import export_actor
 from rl.handover import CATCH_BOX, TrainingResetSampler
@@ -127,7 +127,8 @@ def main(argv=None):
     k = args.action_repeat
     # The agent's discount is per decision: gamma_step ** k keeps the same horizon in seconds.
     kw = dict(gamma=args.gamma ** k, tau=args.tau, lr=args.lr)
-    agent = AGENTS[args.algo](device, **kw)
+    agent = AGENTS[args.algo](device, obs_dim=4, obs_scale=OBS_SCALE,
+                              obs_order=['theta', 'theta_dot', 'alpha', 'alpha_dot'], **kw)
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
     config = dict(vars(args), out=str(out), device=str(device), torch=torch.__version__,
@@ -191,15 +192,15 @@ def main(argv=None):
             meta = dict(step=step, eval_return=mean_ret, eval_success=success, seed=args.seed)
             if mean_ret > best:
                 best = mean_ret
-                export_actor(agent, args.algo, out / 'best_actor.json', meta)
+                export_actor(agent, out / 'best_actor.json', meta)
             torch.save(dict(agent=agent.state_dict(), step=step), out / 'checkpoint.pt')
             print(f'[{args.algo} s{args.seed}] step {step}: eval return {mean_ret:.3f} '
                   f'success {success:.2f} survival {surv:.2f}s ({time.time() - t0:.0f}s)', flush=True)
 
-    export_actor(agent, args.algo, out / 'final_actor.json', dict(step=args.steps, seed=args.seed))
+    export_actor(agent, out / 'final_actor.json', dict(step=args.steps, seed=args.seed))
     torch.save(dict(agent=agent.state_dict(), step=args.steps), out / 'checkpoint.pt')
     if not (out / 'best_actor.json').exists():
-        export_actor(agent, args.algo, out / 'best_actor.json', dict(step=args.steps, seed=args.seed))
+        export_actor(agent, out / 'best_actor.json', dict(step=args.steps, seed=args.seed))
     train_f.close()
     eval_f.close()
 

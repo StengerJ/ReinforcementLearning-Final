@@ -110,7 +110,7 @@ def test_client_runs_with_fake_connection(tmp_path, monkeypatch):
     import torch
     from rl.export import export_actor
     from rl.sac import SACAgent
-    export_actor(SACAgent(torch.device('cpu')), 'sac', tmp_path / 'sac_actor.json')
+    export_actor(SACAgent(torch.device('cpu'), obs_dim=4, obs_scale=[1.0, 10.0, 0.3, 10.0], obs_order=['theta', 'theta_dot', 'alpha', 'alpha_dot']), tmp_path / 'sac_actor.json')
     student_client.main(['--algo', 'sac', '--duration', '0.2', '--model', str(tmp_path / 'sac_actor.json')])
     assert len(FakeConnection.sent) > 20
     logs = list(tmp_path.glob('student_run_sac_*.csv'))
@@ -133,7 +133,7 @@ def test_swingup_sim_writes_client_format_csv(tmp_path):
     import swingup_sim
     sys.path.insert(0, str(ROOT.parent))
     import student_client
-    export_actor(SACAgent(torch.device('cpu')), 'sac', tmp_path / 'm.json')
+    export_actor(SACAgent(torch.device('cpu'), obs_dim=4, obs_scale=[1.0, 10.0, 0.3, 10.0], obs_order=['theta', 'theta_dot', 'alpha', 'alpha_dot']), tmp_path / 'm.json')
     out = tmp_path / 'sim.csv'
     summary = swingup_sim.main(['--algo', 'sac', '--model', str(tmp_path / 'm.json'), '--seed', '0',
                                 '--duration', '0.5', '--out', str(out)])

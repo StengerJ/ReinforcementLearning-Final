@@ -28,7 +28,7 @@ def test_first_balance_index(tmp_path):
 
 def test_compare_writes_figure(tmp_path):
     write_run(tmp_path / 'r.csv')
-    export_actor(SACAgent(torch.device('cpu')), 'sac', tmp_path / 'm.json')
+    export_actor(SACAgent(torch.device('cpu'), obs_dim=4, obs_scale=[1.0, 10.0, 0.3, 10.0], obs_order=['theta', 'theta_dot', 'alpha', 'alpha_dot']), tmp_path / 'm.json')
     out = tmp_path / 'cmp.pdf'
     main(['--csv', str(tmp_path / 'r.csv'), '--algo', 'sac', '--model', str(tmp_path / 'm.json'),
           '--out', str(out)])
