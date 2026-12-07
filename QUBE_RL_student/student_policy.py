@@ -1,8 +1,8 @@
-"""Learned QUBE balance policy (DDPG or SAC), deterministic evaluation mode.
+"""Learned QUBE balance policy (SAC), deterministic evaluation mode.
 
-Select the algorithm with Policy(algo='ddpg'|'sac') or the QUBE_ALGO
+Select the algorithm with Policy(algo='sac') or the QUBE_ALGO
 environment variable (default 'sac'); e.g. for the supplied rollout tool:
-    QUBE_ALGO=ddpg python run_sim.py --policy student --seed 1
+    QUBE_ALGO=sac python run_sim.py --policy student --seed 1
 Only the four-dimensional observation is used; no privileged simulator info.
 """
 import os
@@ -11,7 +11,7 @@ from pathlib import Path
 from rl.pure_policy import PurePolicy
 
 MODEL_DIR = Path(__file__).resolve().parent / 'models'
-ALGOS = ('ddpg', 'sac')
+ALGOS = ('sac',)
 
 
 class Policy:

@@ -2,11 +2,10 @@ import numpy as np
 import pytest
 import torch
 
-from rl.ddpg import DDPGAgent
 from rl.sac import SACAgent
 
 CPU = torch.device('cpu')
-AGENTS = [DDPGAgent, SACAgent]
+AGENTS = [SACAgent]
 
 
 def make_batch(done, n=16, seed=0):

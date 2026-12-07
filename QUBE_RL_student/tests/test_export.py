@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 import torch
 
-from rl.ddpg import DDPGAgent
 from rl.export import export_actor
 from rl.pure_policy import PurePolicy
 from rl.sac import SACAgent
@@ -14,7 +13,7 @@ from rl.sac import SACAgent
 CPU = torch.device('cpu')
 
 
-@pytest.mark.parametrize('cls', [DDPGAgent, SACAgent])
+@pytest.mark.parametrize('cls', [SACAgent])
 def test_pure_policy_matches_torch(cls, tmp_path):
     torch.manual_seed(0)
     agent = cls(CPU)
@@ -40,13 +39,13 @@ def test_pure_policy_is_stdlib_only():
 
 def test_student_policy_loads_selected_algo(tmp_path, monkeypatch):
     import student_policy
-    agent = DDPGAgent(CPU)
-    export_actor(agent, 'ddpg', tmp_path / 'ddpg_actor.json')
+    agent = SACAgent(CPU)
+    export_actor(agent, 'sac', tmp_path / 'sac_actor.json')
     monkeypatch.setattr(student_policy, 'MODEL_DIR', tmp_path)
-    pol = student_policy.Policy(algo='ddpg')
+    pol = student_policy.Policy(algo='sac')
     pol.reset()
     a = pol.act(np.array([0.0, 0.0, 0.05, 0.0]))
-    assert -1.0 <= a <= 1.0 and pol.algo == 'ddpg'
+    assert -1.0 <= a <= 1.0 and pol.algo == 'sac'
 
 
 def test_student_policy_reads_env_var(tmp_path, monkeypatch):

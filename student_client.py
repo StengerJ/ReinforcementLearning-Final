@@ -2,7 +2,6 @@
 """QUBE-Servo 3 client: supplied energy swing-up, then a learned balance policy.
 
     py -3 -B .\student_client.py --algo sac
-    py -3 -B .\student_client.py --algo ddpg --authority 0.5 --duration 20
 
 Standard library only. Keep beside qube_connection.py, qube_modes.py,
 pure_policy.py and client_models/. Hardware runs only with instructor approval.
@@ -29,7 +28,7 @@ COLUMNS = ('client_elapsed_s', 'sample_id', 'server_time_s', 'theta', 'theta_dot
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--algo', choices=('ddpg', 'sac'), required=True)
+    ap.add_argument('--algo', choices=('sac',), required=True)
     ap.add_argument('--model', default=None, help='actor JSON (default client_models/<algo>_actor.json)')
     ap.add_argument('--authority', type=float, default=1.0, help='scale on the learned voltage, (0, 1]')
     ap.add_argument('--catch-deg', type=float, default=20.0)

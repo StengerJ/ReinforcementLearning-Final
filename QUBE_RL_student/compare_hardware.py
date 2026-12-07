@@ -66,7 +66,7 @@ def hardware_segment(run):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--csv', type=Path, required=True)
-    ap.add_argument('--algo', choices=('ddpg', 'sac'), required=True)
+    ap.add_argument('--algo', choices=('sac',), required=True)
     ap.add_argument('--model', default=None)
     ap.add_argument('--out', type=Path, required=True)
     args = ap.parse_args(argv)

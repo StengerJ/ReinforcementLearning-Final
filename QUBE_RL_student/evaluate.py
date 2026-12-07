@@ -1,9 +1,9 @@
 """Fixed-seed deterministic evaluation of learned policies and baselines.
 
-    python evaluate.py --controllers zero random lqr ddpg sac --seeds 100-129 --out results/main
-    python evaluate.py --controllers lqr ddpg sac --clip10 --out results/clip10
-    python evaluate.py --controllers lqr ddpg sac --catch 30 --out results/catch
-    python evaluate.py --controllers lqr ddpg sac --handover 30 --out results/handover
+    python evaluate.py --controllers zero random lqr sac --seeds 100-129 --out results/main
+    python evaluate.py --controllers lqr sac --clip10 --out results/clip10
+    python evaluate.py --controllers lqr sac --catch 30 --out results/catch
+    python evaluate.py --controllers lqr sac --handover 30 --out results/handover
 
 Every controller sees the same initial conditions and duration. Learned
 policies run in deterministic mode (no exploration noise). Writes
@@ -113,8 +113,8 @@ def parse_seeds(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--controllers', nargs='+', default=['zero', 'random', 'lqr', 'ddpg', 'sac'],
-                    help="zero random lqr ddpg sac, or label=path/to/actor.json")
+    ap.add_argument('--controllers', nargs='+', default=['zero', 'random', 'lqr', 'sac'],
+                    help="zero random lqr sac, or label=path/to/actor.json")
     ap.add_argument('--seeds', default='100-129')
     ap.add_argument('--clip10', action='store_true', help='emulate the hardware +/-10 V clip')
     ap.add_argument('--catch', type=int, default=0, help='start from N fixed catch-box states instead')

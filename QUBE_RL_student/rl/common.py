@@ -1,4 +1,4 @@
-"""Shared building blocks for the DDPG and SAC learners."""
+"""Shared building blocks for the SAC learner."""
 import random
 
 import numpy as np

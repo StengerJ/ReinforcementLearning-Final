@@ -1,7 +1,6 @@
-"""Train a DDPG or SAC balance policy in the supplied QUBE simulator.
+"""Train a SAC balance policy in the supplied QUBE simulator.
 
     python train.py --algo sac  --seed 0 --steps 1000000 --out runs/sac_s0
-    python train.py --algo ddpg --seed 0 --steps 1000000 --out runs/ddpg_s0
 
 The plant, observation and action scaling are the supplied ones. Training-only
 choices (documented in the report): a mix of supplied resets and catch-box
@@ -21,13 +20,12 @@ import torch
 
 from qube_sim import wrap
 from rl.common import ReplayBuffer, get_device, set_seed
-from rl.ddpg import DDPGAgent
 from rl.envs import VoltageClip, make_env
 from rl.export import export_actor
 from rl.handover import CATCH_BOX, TrainingResetSampler
 from rl.sac import SACAgent
 
-AGENTS = {'ddpg': DDPGAgent, 'sac': SACAgent}
+AGENTS = {'sac': SACAgent}
 EVAL_SEEDS_START = 1000  # held out from the final evaluation seeds 100-129
 
 
@@ -103,7 +101,6 @@ def main(argv=None):
     ap.add_argument('--batch', type=int, default=256)
     ap.add_argument('--buffer', type=int, default=1_000_000)
     ap.add_argument('--warmup', type=int, default=10_000)
-    ap.add_argument('--noise-std', type=float, default=0.1, help='DDPG Gaussian exploration std')
     ap.add_argument('--action-repeat', type=int, default=1,
                     help='hold each agent action for k control periods during training (gamma per period)')
     ap.add_argument('--theta-weight', type=float, default=0.05, help='reward ablation; 0.05 = supplied')
@@ -130,8 +127,6 @@ def main(argv=None):
     k = args.action_repeat
     # The agent's discount is per decision: gamma_step ** k keeps the same horizon in seconds.
     kw = dict(gamma=args.gamma ** k, tau=args.tau, lr=args.lr)
-    if args.algo == 'ddpg':
-        kw['noise_std'] = args.noise_std
     agent = AGENTS[args.algo](device, **kw)
     out = args.out
     out.mkdir(parents=True, exist_ok=True)

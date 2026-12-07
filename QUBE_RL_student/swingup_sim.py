@@ -25,7 +25,7 @@ COLUMNS = ('client_elapsed_s', 'sample_id', 'server_time_s', 'theta', 'theta_dot
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--algo', choices=('ddpg', 'sac'), required=True)
+    ap.add_argument('--algo', choices=('sac',), required=True)
     ap.add_argument('--model', default=None)
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--duration', type=float, default=20.0)
