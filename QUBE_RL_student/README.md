@@ -118,31 +118,71 @@ Episodes begin close to the upright equilibrium. The project first addresses
 balance after capture. Swing-up is a separate control problem and is not
 implemented in this student package.
 
-## Student solution (DDPG and SAC)
+## Student solution: SAC swing-up and balance under network delay
 
-Two learned balance controllers, chosen with a flag: `--algo ddpg` or `--algo sac`.
+**Question.** Does a SAC policy trained with a random loop delay keep swinging up
+and balancing the QUBE at delays where a SAC policy trained without delay, and the
+energy swing-up + LQR baseline, fail?
+
+One SAC policy does the whole task, from hanging down to balanced. The loop delay
+(measurement to applied voltage) is modelled as a FIFO of commands in 2 ms steps,
+the same for every controller. The report is `../report/main.tex`.
 
 | File | Purpose |
 |---|---|
-| `rl/` | Agents (`ddpg.py`, `sac.py`), replay buffer, catch-box training resets, actor export, stdlib policy, swing-up/balance mode logic |
-| `train.py` | Train one agent: `python train.py --algo sac --seed 0 --steps 300000 --action-repeat 10 --out runs/sac_s0` |
-| `launch_training.sh` | The 9 main runs in the report (DDPG, SAC, SAC with theta weight 0.5; seeds 0-2) |
-| `launch_wide.sh` | Design revision 2: the 6 wide catch-box runs |
-| `evaluate.py` | Deterministic fixed-seed evaluation against zero / random / LQR (`--seeds 100-129`, `--clip10`, `--catch 30`) |
-| `swingup_sim.py` | Simulation-only end-to-end run: energy swing-up, hand-over, learned balance |
-| `compare_hardware.py` | Overlay a hardware CSV from `student_client.py` on a simulated replay |
-| `make_figures.py` | Report figures (`../report/figures`) and `../report/tables/metrics.tex`, from committed `results/` |
-| `results/` | Evaluation metrics per condition, selection data, and `results/training/` (eval logs and configs of every run) |
-| `models/` | The deployed actors: DDPG seed 1 and SAC seed 1 |
-| `export_client.py` | Copy the stdlib policy, mode logic and actor JSON next to the root `student_client.py` |
+| `rl/rig.py` | The simulated rig: the supplied `QubeEnv` plus the hardware helper's velocity estimate, the server's 15 V -> 10 V limit and the command delay |
+| `rl/swingup_env.py` | The SAC training environment (observation, 20 ms decisions, reward, random delay per episode) |
+| `rl/controllers.py` | Stdlib controllers shared by simulation and hardware: `SacController`, `BaselineController` (energy swing-up + supplied LQR) |
+| `rl/sac.py`, `rl/export.py`, `rl/pure_policy.py` | SAC agent, actor export to JSON, stdlib actor inference |
+| `rl/episode.py` | One evaluation episode and its metrics (success, time to upright, ...) |
+| `train.py` | Train one SAC run |
+| `launch_training.sh` | The six report runs: delay 0 and 0-40 ms, seeds 0-2 |
+| `tune_baseline.py` | Retune the energy swing-up gains -> `results/baseline_tuning.csv` |
+| `evaluate.py` | Frozen-controller delay sweep on fixed seeds |
+| `make_figures.py` | Report figures, the data behind each, and the metrics table |
+| `compare_hardware.py` | Replay a hardware log in simulation and estimate the real loop delay |
+| `export_client.py` | Copy the stdlib controllers, policy and deployed actor next to the root `student_client.py` |
 
-Training needs `pip install -r requirements-train.txt`. The deployed policy
-(`student_policy.py`, `rl/pure_policy.py`) uses only the Python standard
-library: the actor is exported to `models/<algo>_actor.json` and evaluated with
-plain `math`. Run the tests with `python -m pytest tests`.
+### Reproduce
 
-Hardware (instructor procedure only): from the repository root,
-`python student_client.py --algo sac` swings the pendulum up with the energy
-controller, hands over to the learned policy within 20 degrees of upright, and
-sends 0 V if it falls past 45 degrees (`--reswing` swings up again instead).
-Every sample is logged to `student_run_<algo>_<timestamp>.csv`.
+Training needs `pip install -r requirements-train.txt`; everything else needs
+`requirements.txt`. Commands run from this folder.
+
+```bash
+python -m pytest -q                       # the test suite
+python tune_baseline.py                   # baseline gains -> results/baseline_tuning.csv
+STEPS=300000 bash launch_training.sh      # six runs, about 1 h in parallel -> runs/<name>/
+# copy runs/<name>/{config.json,eval_log.csv,train_log.csv} to results/training/<name>/
+
+C="baseline"; for n in sac_nodelay_s0 sac_nodelay_s1 sac_nodelay_s2 sac_delay_s0 sac_delay_s1 sac_delay_s2; do
+  C="$C $n=runs/$n/best_actor.json"; done
+python evaluate.py --controllers $C --delays-ms 0 10 20 30 40 --seeds 2000-2029 --out results/selection
+python evaluate.py --controllers $C --delays-ms 0 10 20 30 40 50 60 --seeds 100-129 --out results/sweep
+python evaluate.py --controllers baseline --delays-ms 0 2 4 6 8 10 --seeds 100-129 --out results/baseline_fine
+python make_figures.py --results results --out ../report
+```
+
+`evaluate.select_actor` applied to `results/selection/summary_per_seed.csv` picks the
+deployed actor (`results/selection/chosen.txt`): `sac_delay_s0`. Copy its
+`best_actor.json` to `models/sac_actor.json` and `best_checkpoint.pt` to
+`models/sac_checkpoint.pt`, then run `python export_client.py`.
+
+### Checkpoint and data
+
+- `models/sac_actor.json`: the deployed actor (stdlib JSON, used by the client);
+  `models/sac_checkpoint.pt`: its full torch checkpoint (actor, critics, temperature).
+- `results/training/<run>/`: config, evaluation log and per-episode training log of every run;
+  `results/training/pilots.md`: the reward pilots.
+- `results/selection/`, `results/sweep/`, `results/baseline_fine/`: per-episode `metrics.csv`,
+  `summary.csv` (per group), `summary_per_seed.csv`; the sweep also keeps one trajectory per
+  controller and delay (`traj_<label>_<d>ms.csv`).
+- `../report/figures/data/<figure>.csv`: the exact data behind each report figure.
+
+### Hardware (instructor procedure only)
+
+From the repository root, `python student_client.py` runs the deployed SAC policy for
+the whole task; `python student_client.py --baseline` runs the energy swing-up + LQR.
+The client needs only the Python standard library. It sends 0 V and stops if the arm
+passes +-180 degrees. Every sample is logged to `student_run_<sac|baseline>_<timestamp>.csv`.
+`python compare_hardware.py --csv <log> --model models/sac_actor.json` replays the run in
+simulation and estimates the loop delay from the log.

@@ -10,7 +10,7 @@
 \setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
 \setlength{\parskip}{2pt}
 
-\title{Learning to Balance the QUBE-Servo 3 Rotary Pendulum\\with DDPG and Soft Actor-Critic}
+\title{Swinging Up the QUBE-Servo 3 Pendulum with Soft Actor-Critic\\under Network Loop Delay}
 \author{Joshua Stenger \\ COSC 527 Final Project}
 \date{December 2026}
 
@@ -19,193 +19,185 @@
 \vspace{-1.5em}
 
 \begin{abstract}
-We train DDPG and SAC controllers to balance the QUBE-Servo 3 rotary pendulum in the supplied simulator and
-deploy them on a standard-library Python client that first swings the pendulum up. Holding each action for ten
-2\,ms periods during training was the decisive design revision. On 30 fixed seeds both controllers balance
-for the full 10\,s, also under the hardware's $\pm$10\,V clip. LQR stays far more precise near upright,
-but the learned policies hold a much larger basin. From 30 simulated swing-up hand-over states both catch
-30/30 where LQR catches 0/30, and the complete swing-up-and-balance pipeline succeeds in 10/10 simulated runs.
-A tenfold arm-angle reward weight and a wider training distribution gave no measurable improvement.
+On the lab setup the controller runs on a laptop that talks to the QUBE over Wi-Fi, so every command reaches
+the motor late. We ask whether a Soft Actor-Critic (SAC) policy trained with a random loop delay keeps swinging
+the pendulum up and balancing it at delays where a SAC policy trained without delay, and a retuned energy
+swing-up + LQR baseline, fail. In simulation, on 30 fixed test starts per condition, the deployed delay-trained
+policy succeeds in 100\% of episodes at every delay from 0 to 40\,ms; the policy trained without delay succeeds
+up to 20\,ms (92--100\%) and in none at 30\,ms; the baseline succeeds only without delay and loses its balance
+already at 6--8\,ms. The robustness has a price: only one of three delay-trained seeds learned the swing-up at
+all within 300k decisions, while all three seeds trained without delay did.
 \end{abstract}
 
-\section{Problem and MDP}
-The plant is the supplied QUBE simulator: arm angle $\theta$, pendulum angle $\alpha$ ($\alpha=0$ upright),
-observation $o_t=[\theta,\hat{\dot\theta},\alpha,\hat{\dot\alpha}]$ with velocities from the hardware-style
-derivative filter (rate 100), control period $T_s=2$\,ms, and normalized action $a\in[-1,1]$ mapped to
-$V=15a$ volts. Episodes last 10\,s (5000 steps). The reward is
-\begin{equation}
-r_t=-T_s\big(\alpha^2+0.05\,\theta^2+0.002\,\dot\theta^2+0.002\,\dot\alpha^2+0.01\,u^2\big)-10\cdot
-\mathbb{1}[\text{terminated}],
-\end{equation}
-with termination when $|\alpha|>45^\circ$, $|\theta|>\pi$ or a speed exceeds its limit. Reaching 10\,s is a
-\emph{truncation}, not a terminal state: the TD target keeps bootstrapping there and the mask is
-$d_t=\text{terminated}_t$ only. The policy never sees the simulator's true state, and the observation order,
-units and action scaling are the supplied ones.
+\section{Question}
+\emph{Does a SAC policy trained with randomized loop delay keep swinging up and balancing the QUBE at delays
+where a SAC policy trained without delay and the energy swing-up + LQR baseline fail?}
+The realistic condition is the loop delay: the time from a measurement to the voltage it causes. The laptop
+receives the measurement over the network, computes a command and sends it back, so the motor always acts on
+an old state. Both SAC variants and the baseline face the same delay, voltage limit and start states; only the
+delay seen \emph{during training} differs between the two SAC variants.
 
-\section{Algorithms}
-\textbf{DDPG}~\cite{lillicrap2016ddpg} learns a deterministic actor $\mu_\phi(o)$ and a critic $Q_w(o,a)$ with
-target networks $\mu_{\phi'},Q_{w'}$:
-\begin{equation}
-y=r+\gamma(1-d)\,Q_{w'}\big(o',\mu_{\phi'}(o')\big),\qquad
-L(w)=\mathbb{E}\big[(Q_w(o,a)-y)^2\big],\qquad
-\nabla_\phi J=\mathbb{E}\big[\nabla_a Q_w(o,a)|_{a=\mu_\phi(o)}\nabla_\phi\mu_\phi(o)\big].
-\end{equation}
-Exploration adds Gaussian noise ($\sigma=0.1$) to the tanh-bounded action; targets track by Polyak averaging
-$w'\leftarrow\tau w+(1-\tau)w'$.
+\section{Setup}
+\textbf{Plant and rig.} The supplied simulator (\texttt{qube\_sim.QubeEnv}) is used unchanged, with the
+pendulum-angle termination disabled (\texttt{pendulum\_limit\_deg}$=180$) so the pendulum may swing freely.
+Episodes end on the supplied arm limit ($|\theta|>\pi$) or speed guard. Around it, a rig wrapper reproduces
+what the hardware client sees: (i) velocities estimated like the hardware helper, a rate-100 derivative filter
+on the \emph{continuous} encoder angles, warm-started (the simulator's own estimate differentiates the wrapped
+angle and spikes to 570\,rad/s at each $\pm\pi$ crossing); (ii) the server's voltage limit, $\pm15$\,V until
+the pendulum first comes within $45^\circ$ of upright and $\pm10$\,V after that; (iii) the delay: a FIFO that
+applies each command $d$ simulator steps (2\,ms each) after it was computed, the motor holding the last
+arrived command meanwhile. The delay is fixed within an episode.
 
+\textbf{Starts and success.} Each episode starts hanging down, $\alpha=\pi+U(-0.1,0.1)$\,rad, with $\theta$,
+$\dot\theta$ and $\dot\alpha$ uniform in $\pm0.1$, and lasts 10\,s. An episode \emph{succeeds} if it is not
+terminated, the pendulum reaches $|\alpha|\le10^\circ$, and it then stays within $|\alpha|\le20^\circ$ to the
+end, for at least the last 2\,s. \emph{Time to upright} is the start of that final stretch. These are the two
+headline metrics; RMS $\alpha$ over the last 5\,s, RMS voltage and $\max|\theta|$ support them. Start seeds
+are fixed: 1000--1004 for the evaluations during training, 2000--2029 for choosing the deployed actor, and
+100--129 for the test results below.
+
+\textbf{Observation and action.} The policy decides every 10 simulator steps (20\,ms) and its command is held
+in between. It sees $o=[\theta,\hat{\dot\theta},\sin\alpha,\cos\alpha,\hat{\dot\alpha},a_{t-1},a_{t-2}]$,
+divided by the fixed scale $[1,10,1,1,10,1,1]$. The last two actions tell the policy what is still on its way
+to the motor; both SAC variants use the same observation, so the delay during training is the only difference.
+The policy never sees the true state or the delay. The action $a\in[-1,1]$ maps to $V=15a$, then the rig's
+voltage limit applies.
+
+\textbf{Reward.} Per 20\,ms decision, the sum over its ten 2\,ms steps of
+\begin{equation}
+r=T_s\Big(\cos\alpha-0.1\,\theta^2-0.001\,\dot\theta^2-0.005\,\dot\alpha^2-0.05\,(V/15)^2
++\mathbb{1}\big[|\alpha|<10^\circ\big]\Big),
+\end{equation}
+minus 10 on termination. Two short pilots fixed it (\texttt{results/training/pilots.md}). Without the
+$\dot\alpha^2$ term SAC learned to spin the pendulum through the top indefinitely: the pendulum has no damping,
+so spinning collects $\cos\alpha$ and the bonus almost for free. Penalizing pendulum speed only near the top
+did not help the policy leave the bottom.
+
+\textbf{Delay conditions.} \texttt{sac\_nodelay} trains with $d=0$; \texttt{sac\_delay} draws
+$d\sim U\{0,\dots,20\}$ steps (0--40\,ms) at each reset. The test sweep uses 0--40\,ms (the training range) and
+50--60\,ms (beyond it).
+
+\section{Method}
 \textbf{SAC}~\cite{haarnoja2018sac,haarnoja2018sacapps} learns a squashed-Gaussian policy
 $a=\tanh(m_\phi(o)+\sigma_\phi(o)\epsilon)$, twin critics~\cite{fujimoto2018td3} and an entropy temperature
-$\beta$ (written $\beta$ to avoid a clash with the pendulum angle):
+$\beta$ (not $\alpha$, the pendulum angle):
 \begin{align}
-y&=r+\gamma(1-d)\Big(\min_{i=1,2}Q_{w_i'}(o',\tilde a')-\beta\log\pi_\phi(\tilde a'|o')\Big),\quad \tilde a'\sim\pi_\phi(\cdot|o'),\\
-J_\pi(\phi)&=\mathbb{E}\big[\beta\log\pi_\phi(\tilde a|o)-\min_i Q_{w_i}(o,\tilde a)\big],\qquad
+y&=r+\gamma(1-d)\Big(\min_{i=1,2}Q_{w_i'}(o',\tilde a')-\beta\log\pi_\phi(\tilde a'|o')\Big),\quad
+\tilde a'\sim\pi_\phi(\cdot|o'),\\
+J(\phi)&=\mathbb{E}_{o,\epsilon}\Big[\beta\log\pi_\phi(\tilde a|o)-\min_i Q_{w_i}(o,\tilde a)\Big],\qquad
 J(\beta)=\mathbb{E}\big[-\beta(\log\pi_\phi(\tilde a|o)+\bar{\mathcal H})\big],
 \end{align}
-with target entropy $\bar{\mathcal H}=-1$ and the tanh change-of-variables correction in $\log\pi$. The
-deterministic evaluation policy is $a=\tanh(m_\phi(o))$.
+with target entropy $\bar{\mathcal H}=-1$ and Polyak-averaged target critics ($\tau=0.005$). Reaching 10\,s
+is a truncation, so the mask is $d=\text{terminated}$ only. $\gamma=0.99$ per 20\,ms decision (a horizon of
+about 2\,s). The actor is a $64\times64$ ReLU MLP, small enough for pure-Python inference on the hardware loop;
+the critics are $256\times256$. Adam, learning rate $3\cdot10^{-4}$, batch 256, replay buffer $10^6$, 10k
+random warm-up decisions, 300k decisions per run (100\,min of simulated time), three seeds per variant. Every
+25k decisions the deterministic policy is evaluated on seeds 1000--1004 (at 0\,ms, and also at 40\,ms for
+\texttt{sac\_delay}); the best evaluation (success, then return) is kept.
 
-\section{Implementation}
-Both agents are written from scratch in PyTorch (\texttt{rl/ddpg.py}, \texttt{rl/sac.py}). Actors are
-$64{\times}64$ ReLU MLPs, critics $256{\times}256$; inputs are divided by a fixed scale $[1,10,0.3,10]$.
-Hyper-parameters are shared: Adam, learning rate $3\cdot10^{-4}$, batch 256, replay buffer $10^6$, $\tau=0.005$,
-10k random warm-up steps, $\gamma=0.999$ per 2\,ms step, one gradient update per agent decision.
+\textbf{Deployed actor.} The \texttt{sac\_delay} seed with the highest success over 0--40\,ms on the selection
+starts 2000--2029 (ties by time to upright) is deployed: seed~0, with 100\% at every delay; seeds 1 and 2
+scored 0\%. Its actor is exported to JSON and run by a standard-library client on the hardware.
 
-\textbf{Training distribution.} Half the episodes start from the supplied reset; the other half start from a
-uniform ``catch box'' $|\theta|\le1.5$, $|\dot\theta|\le3$, $|\alpha|\le0.35$, $|\dot\alpha|\le3$ (rad, rad/s)
-with the velocity filter initialized consistently with the state. Independently, half the episodes run under a
-$\pm$10\,V clip, because the lab server lowers the limit from 15\,V to 10\,V once the pendulum has been
-upright. A final code review found that our first version initialized the filter memory transposed, which
-injected a spurious $\hat{\dot\alpha}\approx-170$\,rad/s transient into every catch-box start. All results
-below were produced after fixing this, retraining, and re-running every evaluation.
+\textbf{Baseline.} The supplied energy swing-up~\cite{astrom2000swinging} (\texttt{carter\_example.py})
+pumps the pendulum energy towards a target, $V=\mu(E-E_0)\,\mathrm{sign}(\dot\alpha\cos\alpha)$, clipped to a
+swing limit, and switches to the supplied LQR, $V=-K[\theta-\theta_0,\dot\theta,\alpha,\dot\alpha]$ with
+$K=(0.99,0.63,-18,-1.35)$, when $|\alpha|\le20^\circ$; it returns to swinging past $45^\circ$. It runs every
+2\,ms through the same delay FIFO and voltage limit. With Carter's constants
+($E_0=0.03$, $\mu=38$, limit 37.5\,V) it caught the pendulum in 0 of 30 starts under our arm limit and voltage
+limit, so we retuned it on a $6\times3\times3$ grid (\texttt{results/baseline\_tuning.csv}), ranking by
+success at 0\,ms and then at 2 and 4\,ms of delay, so the baseline is not tuned onto a knife edge. The chosen
+$E_0=0.0075$, $\mu=10$, limit 10\,V succeeds in 30/30 selection starts at 0, 2 and 4\,ms.
 
-\textbf{Action repeat (design revision 1).} With a decision every 2\,ms, one action changes the next state so
-little that the critic's action gradient is swamped by noise. In our first round of runs the agents survived
-only 0.75--4.1\,s on average after 100k steps. We therefore hold each action for $k$ control
-periods during training, accumulate $\sum_{i<k}\gamma^i r_{t+i}$, and use $\gamma^k$ per decision so the
-horizon in seconds is unchanged ($k$ must divide the episode length). The deployed policy still acts every
-2\,ms. In that first round (before the filter fix, identically for both arms) $k=10$ reached 5/5 evaluation
-successes by 75k steps, while with $k=1$ DDPG first did so only at 125--200k steps and SAC not by 100k
-(dotted curves in Fig.~\ref{fig:train}). With the fix, all nine $k=10$ runs reach 5/5 by 50k steps. A
-300k-step run took 7--10 minutes on one CPU thread, with 15 runs in parallel.
-
-\textbf{Deployment.} The best actor of each run (by evaluation return) is exported to JSON and evaluated by a
-26-line standard-library module (\texttt{pure\_policy.py}); a forward pass takes 170\,$\mu$s, well inside the
-2\,ms period. Of three seeds per algorithm we deploy DDPG seed 1 and SAC seed 1, chosen on held-out selection
-data only. This data is seeds 200--219 under the 10\,V clip plus 20 simulated swing-up hand-overs from a
-separate swing-up seed. Both caught 20/20 hand-overs; across all seeds the hand-over catch rate ranged from
-50\% to 100\%.
+\section{Results}
+\begin{table}[t]
+\centering
+\caption{Test sweep, 30 starts per controller and delay: success rate [\%] / mean time to upright [s] over
+successful episodes. SAC rows pool the three seeds of each variant; the last row is the deployed
+delay-trained seed. 50\,ms is 0\% for every controller.}
+\label{tab:metrics}
+\small
+\input{tables/metrics.tex}
+\end{table}
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\linewidth]{figures/training_curves.pdf}
-\caption{Deterministic evaluation during training (5 held-out episodes every 25k steps; line = mean over 3
-seeds, band = min--max). Solid: final runs; dashed: wide catch box (Sec.~\ref{sec:swing}); dotted: $k=1$
-runs from the first round, stopped early.}
-\label{fig:train}
+\includegraphics[width=\linewidth]{figures/delay_sweep.pdf}
+\caption{Success rate and time to upright against loop delay, 30 test starts per point. One line per trained
+seed; the bold green line is the deployed delay-trained seed. Shaded: beyond the 0--40\,ms training range.
+The two thin green lines at 0\% are the delay-trained seeds that never learned the swing-up. Data:
+\texttt{figures/data/delay\_sweep.csv}.}
+\label{fig:sweep}
 \end{figure}
 
-\section{Experiments}
-Every controller is evaluated deterministically on the same 30 seeds (100--129) of the supplied reset, then
-under the $\pm$10\,V clip, from 30 fixed catch-box states, and from 30 simulated swing-up hand-over states
-(Table~\ref{tab:metrics}). The zero-voltage and random baselines fail within 0.6\,s, so the upright
-equilibrium needs active stabilization. Near upright, both learned controllers and LQR succeed in every
-episode, also under the 10\,V clip, which binds only briefly during the initial transient.
+\textbf{Main result.} Table~\ref{tab:metrics} and Figure~\ref{fig:sweep} answer the question with a yes for
+the deployed policy. The delay-trained seed swings up and balances in all 30 test starts at every delay from 0
+to 40\,ms. The policies trained without delay do as well up to 10\,ms and nearly so at 20\,ms (92\%), then
+collapse: 0\% at 30 and 40\,ms. The baseline succeeds only without delay. A finer sweep
+(\texttt{results/baseline\_fine}) puts its breaking point at 4--6\,ms: 100\% at 4\,ms, 20\% at 6\,ms, 0\%
+from 8\,ms. Beyond the training range nothing works: every controller scores 0\% at 50 and 60\,ms.
 
-\begin{table}[t]
-\centering
-\caption{Fixed-seed evaluation (mean $\pm$ std over 30 episodes; ablation rows pool 3 training seeds,
-90 episodes). Success = reaching 10\,s without termination; return uses the supplied reward.}
-\label{tab:metrics}
-\resizebox{\linewidth}{!}{\input{tables/metrics.tex}}
-\end{table}
-
-\textbf{Precision versus robustness.} LQR is the better regulator near upright: RMS $\alpha$ is
-0.25$^\circ$ against 0.57$^\circ$ (SAC) and 1.43$^\circ$ (DDPG), and its RMS voltage is 0.17\,V against
-1.0\,V and 2.0\,V. Figure~\ref{fig:traj} shows why. The learned policies keep the pendulum upright but
-neither centres the arm: DDPG parks it about $30^\circ$ off centre (RMS $\theta$ 34$^\circ$), SAC oscillates
-within about $10^\circ$. Both drive a small high-frequency switching voltage. Away from upright the picture
-reverses. From the catch box SAC recovers 30/30, DDPG 26/30 (4 arm-limit hits) and LQR 23/30. From swing-up
-hand-over states, where the pendulum arrives at $|\dot\alpha|=8$--13\,rad/s heading through upright with the
-arm near $\pm2.5$\,rad, both learned policies recover 30/30 and LQR 0/30.
+Delay costs the deployed policy time and precision rather than success inside its range: time to upright grows
+from 0.55\,s at 0\,ms to 0.64\,s at 30\,ms and 1.59\,s at 40\,ms, RMS $\alpha$ over the last 5\,s from
+$0.29^\circ$ to $4.2^\circ$, and RMS voltage from 1.7 to 3.4\,V. Without delay the SAC policies swing up about
+three times faster than the baseline (0.45 vs 1.76\,s), but the LQR balances more precisely (RMS $\alpha$
+$0.18^\circ$ vs $0.24$--$0.95^\circ$) and with less voltage (1.15\,V). The baseline is a benchmark here, not
+a target: it was tuned to work at 0\,ms and is a linear design for an undelayed loop.
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\linewidth]{figures/trajectories.pdf}
-\caption{Evaluation seed 100, nominal reset: pendulum angle, arm angle and applied voltage for every
-controller. Zero and random fail within 0.6\,s.}
+\caption{Pendulum angle and applied voltage against time for test start 100. SAC trained without delay: the
+seed with the best selection score. Data: \texttt{figures/data/trajectories.csv}.}
 \label{fig:traj}
 \end{figure}
 
-\textbf{DDPG versus SAC.} With identical networks, data and budget both learned equally fast
-(Fig.~\ref{fig:train}). The deployed SAC is better than the deployed DDPG on every metric, but this is not a
-clean algorithm ranking. One SAC seed (seed 0) was the worst nominal policy of all six (selection return
-$-0.32$ against $-0.14$ to $-0.23$ for DDPG), and evaluation returns of both fluctuate late in training. That
-is why we keep the best checkpoint rather than the last.
-
-\section{Reward ablation: arm-angle weight}
-The arm offsets suggest that the supplied weight $0.05\,\theta^2$ barely penalizes drift: a $12^\circ$ offset
-costs as much as a $2.7^\circ$ pendulum error. We retrained SAC (3 seeds, identical settings) with weight 0.5,
-and evaluate with the physical metrics and the \emph{supplied} reward. All runs still succeed, but pooled RMS
-$\theta$ does \emph{not} drop: 16.4$^\circ$ $\pm$ 11.9 (weight 0.05) against 20.0$^\circ$ $\pm$ 21.4
-(weight 0.5), with RMS $\alpha$ 2.25$^\circ$ vs 1.77$^\circ$. Figure~\ref{fig:ablation} shows that the
-spread between seeds dominates: with weight 0.5, two seeds hold the arm within about $12^\circ$ while seed 0
-oscillates between 30$^\circ$ and 65$^\circ$. Three seeds cannot resolve an effect of this size. Our
-first-round runs, made with the buggy initialization, had suggested the opposite, which is itself a warning
-about single-condition conclusions.
+\textbf{Failure case: the baseline under delay.} Figure~\ref{fig:traj} shows how each controller fails. The
+baseline's energy swing-up still brings the pendulum to the top under delay (within $20^\circ$ after 2.2, 2.7 and
+4.3\,s at 10, 20 and 40\,ms for this start), but the LQR, designed for an undelayed 2\,ms loop, then oscillates with growing amplitude and drives
+the arm into its $\pm180^\circ$ limit: at 10--40\,ms all 30 baseline episodes end on the arm limit. The
+SAC policy trained without delay keeps the pendulum near the top at 20\,ms but chatters between the voltage
+limits; at 40\,ms it can no longer hold it and the pendulum spins. The delay-trained policy balances quietly at
+40\,ms. At 60\,ms it too spins without settling.
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\linewidth]{figures/ablation.pdf}
-\caption{Arm angle on evaluation seed 100 for each SAC training seed, supplied reward (orange) and arm-angle
-weight 0.5 (violet).}
-\label{fig:ablation}
+\includegraphics[width=\linewidth]{figures/training_curves.pdf}
+\caption{Supporting evidence: evaluation return and success during training, one line per seed (5 evaluation
+starts; for the delay-trained runs, the mean over 0 and 40\,ms). Evaluations during training used the success
+rule without the 2\,s minimum hold. Data: \texttt{figures/data/training\_curves.csv}.}
+\label{fig:train}
 \end{figure}
 
-\section{Swing-up integration and sim-to-hardware}\label{sec:swing}
-The hardware client (\texttt{student\_client.py --algo ddpg|sac}) keeps the supplied connection loop and the
-instructor's energy-based swing-up~\cite{astrom2000swinging} with its constants. It hands over to the learned
-policy when $|\alpha|\le20^\circ$. From then on the policy sees an arm angle that is continuous from the
-hand-over point (no $2\pi$ jumps). If $|\alpha|>45^\circ$ or that arm angle leaves $\pm\pi$, the client
-sends 0\,V; these are the training terminations, and \texttt{--reswing} swings up again instead. It clips to the
-server's current limit every cycle, logs every sample, and an \texttt{--authority} factor scales the learned
-voltage for the first cautious tests.
+\textbf{Training.} Figure~\ref{fig:train} shows the cost of the delay. Every run first learns to hang still
+(return about $-10$, the bottom position) and must discover the swing-up by exploration. All three runs without
+delay did so, reaching 100\% evaluation success by 100k, 100k and 175k decisions. Of the delay-trained runs only
+seed~0 did (by 100k decisions); seeds 1 and 2 stayed at the bottom for all 300k decisions and score 0\% everywhere. A random
+delay makes an exploratory push less predictable, and the reward gives little signal until the pendulum is
+near the top. With one successful seed out of three, the robustness result is for the deployed policy, not a
+guarantee for every training run.
 
-\textbf{Simulated end-to-end run.} The same mode logic run in simulation (Fig.~\ref{fig:swing}) swings up
-in 0.92--0.94\,s and then balances until the end of the 10\,s run in 10/10 cases (both algorithms, 5 seeds).
-The swing-up's energy target (0.03\,J in a point-mass formula) lies above the upright energy, so by design
-it delivers the pendulum fast. Catching it is exactly where the learned policies beat LQR, whose catch
-region is far smaller. Hand-over speeds of 8--13\,rad/s lie outside the catch box ($|\dot\alpha|\le3$), so we
-also trained with a wider box ($|\dot\alpha|\le12$, $|\theta|\le2.5$, $|\dot\theta|\le4$; design revision 2,
-dashed in Fig.~\ref{fig:train}). It did not help consistently. On the 20 selection hand-overs, the three
-wide-box seeds caught 45--100\% (DDPG) and 85--100\% (SAC), against 50--100\% and 65--100\% for the
-catch box. The wide-box candidates were also less precise near upright, so we kept the catch box.
+\section{Limitations}
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \textbf{The delay range is assumed.} We did not measure the real Wi-Fi loop delay; 0--40\,ms was chosen as
+plausible. The client logs the command age of every sample, and \texttt{compare\_hardware.py} estimates the delay
+from such a log, but no hardware trial took place for this report.
+\item \textbf{Constant delay only.} Each episode has one fixed delay. Jitter, packet loss and reordering are
+not modelled.
+\item \textbf{Simulation only.} All results come from the supplied simulator, which is a classroom model, not
+an identified model of a particular unit.
+\item \textbf{Three seeds.} Two of three delay-trained seeds failed to learn; three seeds cannot say how often
+delay-randomized training succeeds.
+\item \textbf{Linear baseline.} The baseline's balance controller is the supplied LQR, unchanged. A
+delay-aware design (a predictor, or LQR gains recomputed for the delayed loop) would likely survive longer
+delays; the comparison is with the supplied method.
+\end{itemize}
 
-\begin{figure}[t]
-\centering
-\includegraphics[width=\linewidth]{figures/swingup_sim.pdf}
-\caption{Simulation only: energy swing-up from hanging, hand-over at $|\alpha|=20^\circ$ (dotted), and
-learned balance. The applied voltage follows the hardware rule (15\,V limit, 10\,V after upright).}
-\label{fig:swing}
-\end{figure}
+\section{Deliverables}
+Code, the deployed checkpoint (\texttt{models/sac\_actor.json} and \texttt{models/sac\_checkpoint.pt}), the
+training logs and configs of every run, every evaluation table and the data behind every figure are in the
+repository; \texttt{QUBE\_RL\_student/README.md} gives the exact commands to reproduce them.
 
-\textbf{Hardware procedure.} The test (1)~checks the signs of all logged signals, (2)~starts with
-\texttt{--authority 0.5} and short runs, (3)~runs DDPG and SAC and keeps the CSV logs, and (4)~runs
-\texttt{compare\_hardware.py}. That script restarts the simulator from the first balance sample (consistent
-filter state, 10\,V clip), replays the same policy and overlays $\alpha$, $\theta$ and $V$. The main risks
-are three. Real hand-over speeds may differ, because the simulator has no pendulum damping or dry friction.
-The switching voltage may be damped by unmodelled inductance and friction, or may turn into audible chatter.
-And the arm offset of DDPG uses part of the arm's range. \emph{No hardware data was available when this
-report was written; the comparison figure will be added from the lab session.}
-
-\section{Conclusion}
-Both DDPG and SAC learn to balance the QUBE in simulation once the decision interval is lengthened by action
-repeat. They are less precise than LQR near upright but hold a far larger basin of attraction, enough to
-catch the fast arrivals of the supplied swing-up, which LQR cannot. The full swing-up-and-balance pipeline
-therefore works end to end in simulation. Neither a larger arm-angle weight nor a wider training box helped
-measurably with three seeds. Natural next steps are more seeds per variant, penalizing voltage changes to
-reduce switching, and fine-tuning from logged hardware data.
-
-\small
-\bibliographystyle{unsrtnat}
+\bibliographystyle{plainnat}
 \bibliography{refs}
 \end{document}
