@@ -1,13 +1,14 @@
 # Training logs (archive of `runs/`)
 
-`eval_log.csv` (deterministic evaluation every 25k environment steps: step, mean return,
-success rate, mean survival, wall-clock seconds) and `config.json` (all hyper-parameters,
-seed, git SHA) for every training run in the report. Checkpoints and per-episode logs stay
-in the git-ignored `runs/`.
+For each report run: `config.json` (all hyper-parameters, reward weights, seed),
+`eval_log.csv` (deterministic evaluation on seeds 1000-1004 every 25k decisions:
+step, delay_ms, mean return, success rate, wall-clock seconds) and `train_log.csv`
+(one row per training episode). Checkpoints stay in the git-ignored `runs/`; the
+deployed one is copied to `models/`.
 
 | Folder | Runs |
 |---|---|
-| `ddpg_s*`, `sac_s*` | final runs: action repeat 10, catch box, 300k steps |
-| `sac_theta0.5_s*` | reward ablation (theta weight 0.5) |
-| `wide/` | design revision 2: wide catch box, 400k steps |
-| `k1_baseline/`, `diag/` | first-round runs (action repeat 1 vs 5 vs 10), trained **before** the catch-box velocity-filter fix |
+| `sac_nodelay_s{0,1,2}` | SAC trained with no loop delay, 300k decisions (20 ms each) |
+| `sac_delay_s{0,1,2}` | SAC trained with a random 0-40 ms loop delay per episode, 300k decisions |
+
+`pilots.md` records the short reward pilots that fixed the reward before these runs.

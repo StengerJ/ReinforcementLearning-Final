@@ -1,6 +1,0 @@
-runs/ddpg_s0/best_actor.json             success 0.80 survival  8.21s rms_theta   49.9
-runs/ddpg_s1/best_actor.json             success 1.00 survival 10.00s rms_theta   37.0
-runs/ddpg_s2/best_actor.json             success 0.50 survival  5.14s rms_theta   73.2
-runs/sac_s0/best_actor.json              success 0.65 survival  6.56s rms_theta   97.3
-runs/sac_s1/best_actor.json              success 1.00 survival 10.00s rms_theta   21.1
-runs/sac_s2/best_actor.json              success 1.00 survival 10.00s rms_theta   18.9
