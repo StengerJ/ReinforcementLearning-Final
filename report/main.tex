@@ -23,10 +23,11 @@ On the lab setup the controller runs on a laptop that talks to the QUBE over Wi-
 the motor late. We ask whether a Soft Actor-Critic (SAC) policy trained with a random loop delay keeps swinging
 the pendulum up and balancing it at delays where a SAC policy trained without delay, and a retuned energy
 swing-up + LQR baseline, fail. In simulation, on 30 fixed test starts per condition, the deployed delay-trained
-policy succeeds in 100\% of episodes at every delay from 0 to 40\,ms; the policy trained without delay succeeds
+policy succeeds in 100\% of episodes at each tested delay from 0 to 40\,ms (10\,ms steps); the policy trained without delay succeeds
 up to 20\,ms (92--100\%) and in none at 30\,ms; the baseline succeeds only without delay and loses its balance
-already at 6--8\,ms. The robustness has a price: only one of three delay-trained seeds learned the swing-up at
-all within 300k decisions, while all three seeds trained without delay did.
+already at 6--8\,ms. Training is less reliable than these numbers suggest: only one of three delay-trained
+seeds learned the swing-up within 300k decisions, against three of three without delay. With three seeds per
+variant we cannot tell whether the delay causes this or it is chance.
 \end{abstract}
 
 \section{Question}
@@ -35,7 +36,9 @@ where a SAC policy trained without delay and the energy swing-up + LQR baseline 
 The realistic condition is the loop delay: the time from a measurement to the voltage it causes. The laptop
 receives the measurement over the network, computes a command and sends it back, so the motor always acts on
 an old state. Both SAC variants and the baseline face the same delay, voltage limit and start states; only the
-delay seen \emph{during training} differs between the two SAC variants.
+delay seen \emph{during training} differs between the two SAC variants. One difference is kept deliberately:
+the baseline estimates its velocities with its own filter, exactly as \texttt{carter\_example.py} runs on the
+hardware.
 
 \section{Setup}
 \textbf{Plant and rig.} The supplied simulator (\texttt{qube\_sim.QubeEnv}) is used unchanged, with the
@@ -68,10 +71,10 @@ voltage limit applies.
 r=T_s\Big(\cos\alpha-0.1\,\theta^2-0.001\,\dot\theta^2-0.005\,\dot\alpha^2-0.05\,(V/15)^2
 +\mathbb{1}\big[|\alpha|<10^\circ\big]\Big),
 \end{equation}
-minus 10 on termination. Two short pilots fixed it (\texttt{results/training/pilots.md}). Without the
+minus 10 on termination. Three short pilots fixed it (\texttt{results/training/pilots.md}). Without the
 $\dot\alpha^2$ term SAC learned to spin the pendulum through the top indefinitely: the pendulum has no damping,
-so spinning collects $\cos\alpha$ and the bonus almost for free. Penalizing pendulum speed only near the top
-did not help the policy leave the bottom.
+so spinning collects $\cos\alpha$ and the bonus almost for free. Penalizing pendulum speed everywhere (the final
+reward) stopped the spinning; penalizing it only near the top did not help the policy leave the bottom.
 
 \textbf{Delay conditions.} \texttt{sac\_nodelay} trains with $d=0$; \texttt{sac\_delay} draws
 $d\sim U\{0,\dots,20\}$ steps (0--40\,ms) at each reset. The test sweep uses 0--40\,ms (the training range) and
@@ -131,8 +134,8 @@ The two thin green lines at 0\% are the delay-trained seeds that never learned t
 \end{figure}
 
 \textbf{Main result.} Table~\ref{tab:metrics} and Figure~\ref{fig:sweep} answer the question with a yes for
-the deployed policy. The delay-trained seed swings up and balances in all 30 test starts at every delay from 0
-to 40\,ms. The policies trained without delay do as well up to 10\,ms and nearly so at 20\,ms (92\%), then
+the deployed policy. The delay-trained seed swings up and balances in all 30 test starts at each tested delay
+from 0 to 40\,ms. The policies trained without delay do as well up to 10\,ms and nearly so at 20\,ms (92\%), then
 collapse: 0\% at 30 and 40\,ms. The baseline succeeds only without delay. A finer sweep
 (\texttt{results/baseline\_fine}) puts its breaking point at 4--6\,ms: 100\% at 4\,ms, 20\% at 6\,ms, 0\%
 from 8\,ms. Beyond the training range nothing works: every controller scores 0\% at 50 and 60\,ms.
@@ -140,7 +143,7 @@ from 8\,ms. Beyond the training range nothing works: every controller scores 0\%
 Delay costs the deployed policy time and precision rather than success inside its range: time to upright grows
 from 0.55\,s at 0\,ms to 0.64\,s at 30\,ms and 1.59\,s at 40\,ms, RMS $\alpha$ over the last 5\,s from
 $0.29^\circ$ to $4.2^\circ$, and RMS voltage from 1.7 to 3.4\,V. Without delay the SAC policies swing up about
-three times faster than the baseline (0.45 vs 1.76\,s), but the LQR balances more precisely (RMS $\alpha$
+four times faster than the baseline (0.45 vs 1.76\,s), but the LQR balances more precisely (RMS $\alpha$
 $0.18^\circ$ vs $0.24$--$0.95^\circ$) and with less voltage (1.15\,V). The baseline is a benchmark here, not
 a target: it was tuned to work at 0\,ms and is a linear design for an undelayed loop.
 
@@ -148,17 +151,18 @@ a target: it was tuned to work at 0\,ms and is a linear design for an undelayed 
 \centering
 \includegraphics[width=\linewidth]{figures/trajectories.pdf}
 \caption{Pendulum angle and applied voltage against time for test start 100. SAC trained without delay: the
-seed with the best selection score. Data: \texttt{figures/data/trajectories.csv}.}
+seed with the best success over 0--40\,ms on the test sweep (seed 1; it also has the best selection score). Data: \texttt{figures/data/trajectories.csv}.}
 \label{fig:traj}
 \end{figure}
 
 \textbf{Failure case: the baseline under delay.} Figure~\ref{fig:traj} shows how each controller fails. The
-baseline's energy swing-up still brings the pendulum to the top under delay (within $20^\circ$ after 2.2, 2.7 and
-4.3\,s at 10, 20 and 40\,ms for this start), but the LQR, designed for an undelayed 2\,ms loop, then oscillates with growing amplitude and drives
+baseline's energy swing-up still brings the pendulum to the top under delay (within $20^\circ$ after 2.7\,s at 20\,ms and
+4.3\,s at 40\,ms for this start), but the LQR, designed for an undelayed 2\,ms loop, then oscillates with growing amplitude and drives
 the arm into its $\pm180^\circ$ limit: at 10--40\,ms all 30 baseline episodes end on the arm limit. The
 SAC policy trained without delay keeps the pendulum near the top at 20\,ms but chatters between the voltage
-limits; at 40\,ms it can no longer hold it and the pendulum spins. The delay-trained policy balances quietly at
-40\,ms. At 60\,ms it too spins without settling.
+limits; at 40\,ms it can no longer hold it and the pendulum spins. The delay-trained policy keeps the pendulum up at
+40\,ms, though less tightly than at 0\,ms (RMS $\alpha$ over the last 5\,s $4.2^\circ$ against $0.3^\circ$, on
+average over the 30 starts). At 60\,ms it too spins without settling.
 
 \begin{figure}[t]
 \centering
@@ -169,12 +173,15 @@ rule without the 2\,s minimum hold. Data: \texttt{figures/data/training\_curves.
 \label{fig:train}
 \end{figure}
 
-\textbf{Training.} Figure~\ref{fig:train} shows the cost of the delay. Every run first learns to hang still
+\textbf{Training.} Figure~\ref{fig:train} shows how differently the runs learned. Every run first learns to hang still
 (return about $-10$, the bottom position) and must discover the swing-up by exploration. All three runs without
 delay did so, reaching 100\% evaluation success by 100k, 100k and 175k decisions. Of the delay-trained runs only
-seed~0 did (by 100k decisions); seeds 1 and 2 stayed at the bottom for all 300k decisions and score 0\% everywhere. A random
-delay makes an exploratory push less predictable, and the reward gives little signal until the pendulum is
-near the top. With one successful seed out of three, the robustness result is for the deployed policy, not a
+seed~0 did (100\% at 0\,ms by 100k decisions, at both 0 and 40\,ms by 125k); seeds 1 and 2 stayed at the bottom
+for all 300k decisions and score 0\% everywhere. This need not be caused by the delay: in the reward pilots the
+opposite happened, the delay-trained run escaped the bottom and the run without delay did not
+(\texttt{pilots.md}). Escaping depends on exploration luck, because the reward gives little signal until the
+pendulum is near the top, and three seeds per variant cannot separate luck from an effect of the delay. With one
+successful seed out of three, the robustness result is for the deployed policy, not a
 guarantee for every training run.
 
 \section{Limitations}

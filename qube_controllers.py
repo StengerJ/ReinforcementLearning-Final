@@ -64,19 +64,25 @@ class SacController:
         self.reset()
 
     def reset(self):
-        self.counter = 0
+        self.counter = 0              # samples seen (used when the measurement has no server sample_id)
+        self.next_decision = None     # sample index of the next decision
         self.actions = [0.0] * self.history   # newest first
         self.last_action = 0.0
 
     def step(self, m):
+        """Decide every `period` *server* samples (20 ms), as in training. On hardware, Wi-Fi can bunch
+        packets and the client keeps only the newest, so time is counted by the server's sample_id,
+        not by how many packets arrived. The simulator has no sample_id: one call is one sample."""
         if m.get('new_sample', True):
-            if self.counter % self.period == 0:
+            index = m.get('sample_id', self.counter)
+            if self.next_decision is None or index >= self.next_decision:
                 a = float(self.policy.act(features(m, self.actions)))
                 if not math.isfinite(a):
                     raise ValueError('Policy produced a nonfinite action.')
                 self.last_action = max(-1.0, min(1.0, a))
                 if self.history:
                     self.actions = [self.last_action] + self.actions[:-1]
+                self.next_decision = index + self.period
             self.counter += 1
         return ACTION_TO_VOLTAGE * self.last_action
 

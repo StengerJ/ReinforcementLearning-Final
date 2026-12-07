@@ -8,7 +8,7 @@
 Standard library only. Keep beside qube_connection.py, qube_controllers.py,
 pure_policy.py and client_models/. Hardware runs only with instructor approval.
 
-The SAC policy decides every 10 new samples (20 ms) and its command is held in
+The SAC policy decides every 10 server samples (20 ms, counted by sample_id) and holds its command in
 between, exactly as in training. ARM GUARD: if the arm angle leaves +/-pi at any
 time (swing-up included) the client sends 0 V and stops. Voltages are clipped to
 the server's current limit (15 V, then 10 V once upright has been seen).

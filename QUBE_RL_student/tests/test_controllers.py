@@ -76,6 +76,18 @@ def test_sac_controller_ignores_repeated_samples():
     assert pol.calls == 1
 
 
+def test_sac_controller_decides_every_10_server_samples_when_packets_are_dropped():
+    pol = StubPolicy()
+    ctrl = SacController(pol, period=10, history=2)
+    decided = []
+    for sid in [1, 2, 3, 7, 8, 11, 12, 13, 30, 31]:       # Wi-Fi bunching: only the newest packet is kept
+        before = pol.calls
+        ctrl.step(dict(meas(), sample_id=sid))
+        if pol.calls > before:
+            decided.append(sid)
+    assert decided == [1, 11, 30]                          # 20 ms of server time between decisions, not 10 packets
+
+
 def test_controllers_reset_clears_history():
     pol = StubPolicy()
     ctrl = SacController(pol, period=10, history=2)

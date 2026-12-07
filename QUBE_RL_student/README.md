@@ -150,7 +150,7 @@ Training needs `pip install -r requirements-train.txt`; everything else needs
 
 ```bash
 python -m pytest -q                       # the test suite
-python tune_baseline.py                   # baseline gains -> results/baseline_tuning.csv
+python tune_baseline.py --out results/baseline_tuning.csv   # baseline gains
 STEPS=300000 bash launch_training.sh      # six runs, about 1 h in parallel -> runs/<name>/
 # copy runs/<name>/{config.json,eval_log.csv,train_log.csv} to results/training/<name>/
 
