@@ -18,6 +18,8 @@ class PurePolicy:
                        for layer in doc['layers']]
 
     def act(self, obs):
+        if len(obs) != len(self.scale):
+            raise ValueError('Policy expects %d inputs, got %d.' % (len(self.scale), len(obs)))
         h = [float(v) / s for v, s in zip(obs, self.scale)]
         last = len(self.layers) - 1
         for i, (W, b) in enumerate(self.layers):

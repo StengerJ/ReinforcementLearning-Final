@@ -4,7 +4,10 @@ from pathlib import Path
 
 import pytest
 
-import qube_sim
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # repo root: supplied qube_connection.py
+import qube_sim  # noqa: E402
 from rl import controllers
 from rl.controllers import (BASELINE, CARTER, FEATURE_ORDER, FEATURE_SCALE, BaselineController,
                             SacController, features)
@@ -143,3 +146,53 @@ def test_controllers_module_is_stdlib_only():
         elif isinstance(node, ast.ImportFrom):
             mods.add((node.module or '').split('.')[0])
     assert mods <= {'math'}
+
+
+def test_baseline_filter_uses_measurement_dt_not_loop_dt():
+    # carter_example.py: filter dt = state.get('measurement_dt', dt); 'dt' is the loop period
+    a = BaselineController(**CARTER)
+    b = BaselineController(**CARTER)
+    for ctrl in (a, b):
+        ctrl.step(meas(alpha=math.pi - 0.2))
+    a.step(dict(meas(alpha=math.pi - 0.25), dt=0.002, measurement_dt=0.004))
+    b.step(dict(meas(alpha=math.pi - 0.25), dt=0.004))
+    assert a.alpha_memory == b.alpha_memory and a.theta_memory == b.theta_memory
+
+
+def test_baseline_hysteresis_between_catch_and_fall():
+    ctrl = BaselineController(**CARTER)
+    ctrl.step(meas(alpha=math.radians(30)))
+    assert ctrl.mode == 'swing'                     # 30 deg is outside the 20 deg catch
+    ctrl.step(meas(alpha=math.radians(15)))
+    ctrl.step(meas(alpha=math.radians(30)))
+    assert ctrl.mode == 'balance'                   # but inside the 45 deg fall limit
+
+
+def test_baseline_repeated_sample_keeps_filter_and_voltage():
+    ctrl = BaselineController(**CARTER)
+    ctrl.step(meas(alpha=math.pi - 0.2))
+    v1 = ctrl.step(meas(alpha=math.pi - 0.25))
+    mem = (list(ctrl.theta_memory), list(ctrl.alpha_memory))
+    v2 = ctrl.step(meas(alpha=math.pi - 0.25, new=False))
+    assert (ctrl.theta_memory, ctrl.alpha_memory) == mem and v2 == pytest.approx(v1)
+
+
+def test_baseline_matches_carter_filter_over_many_samples():
+    import qube_connection
+    ctrl = BaselineController(**CARTER)
+    th_mem, al_mem = [0.0, 0.0], [0.0, 0.0]
+    for k in range(300):
+        theta, alpha = 0.3 * math.sin(k / 30), wrap_alpha(math.pi + 0.4 * math.sin(k / 17))
+        new = k % 7 != 3
+        v = ctrl.step(dict(meas(theta=theta, alpha=alpha, new=new), measurement_dt=0.002))
+        if new:
+            dt = 0.002   # first sample uses NOMINAL_DT = 0.002 too
+            th_dot, th_mem = qube_connection.ddt_filter(theta, th_mem, 100, dt)
+            al_dot, al_mem = qube_connection.ddt_filter(alpha, al_mem, 100, dt)
+        assert ctrl.mode == 'swing'
+        assert v == pytest.approx(_carter_swing(alpha, al_mem[1]))
+        assert ctrl.theta_memory[1] == pytest.approx(th_mem[1])
+
+
+def wrap_alpha(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi

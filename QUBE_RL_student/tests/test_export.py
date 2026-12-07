@@ -77,3 +77,9 @@ def test_pure_policy_inference_time(tmp_path):
     mean_us = (time.perf_counter() - t0) / 2000 * 1e6
     print(f'pure-python actor: {mean_us:.0f} us/call')
     assert mean_us < 500
+
+
+def test_pure_policy_rejects_wrong_input_length(tmp_path):
+    export_actor(SACAgent(CPU), tmp_path / 'a.json')
+    with pytest.raises(ValueError):
+        PurePolicy(tmp_path / 'a.json').act([0.0, 0.0, 0.1, 0.0])

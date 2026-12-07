@@ -29,8 +29,10 @@ GRAVITY = 9.81
 FILTER_RATE = 100.0
 NOMINAL_DT = 1.0 / 500
 CARTER = dict(target_energy=0.03, mu=38.0, swing_limit=37.5)
-# Retuned so the pendulum arrives slowly enough for LQR to catch it (Task 4).
-BASELINE = dict(CARTER)
+# Retuned so the pendulum arrives slowly enough for LQR to catch it inside the arm
+# limit: with CARTER every selection start fails at 0 ms (results/baseline_tuning.csv;
+# best row of the grid on selection seeds 2000-2029, 30/30 caught, 1.49 s mean).
+BASELINE = dict(target_energy=0.0075, mu=20.0, swing_limit=10.0)
 
 
 def wrap(angle):
@@ -103,7 +105,8 @@ class BaselineController:
     def step(self, m):
         theta, alpha = float(m['theta']), float(m['alpha'])
         if m.get('new_sample', True):
-            dt = NOMINAL_DT if self.first_sample else float(m.get('dt', NOMINAL_DT))
+            # carter_example.py: the time between encoder samples, not the loop period 'dt'
+            dt = NOMINAL_DT if self.first_sample else float(m.get('measurement_dt', m.get('dt', NOMINAL_DT)))
             self.first_sample = False
             _, self.theta_memory = ddt_filter(theta, self.theta_memory, FILTER_RATE, dt)
             _, self.alpha_memory = ddt_filter(alpha, self.alpha_memory, FILTER_RATE, dt)
@@ -122,5 +125,5 @@ class BaselineController:
             voltage = -sum(k * v for k, v in zip(K, x))
         if not math.isfinite(voltage):
             raise ValueError('Controller produced a nonfinite voltage.')
-        self.last_action = voltage / ACTION_TO_VOLTAGE
+        self.last_action = voltage / ACTION_TO_VOLTAGE   # logging only: pre-clip, may exceed [-1, 1]
         return voltage
