@@ -1,221 +1,201 @@
-"""Build the report figures and the metrics table from results/ (committed).
+"""Report figures and the metrics table, from the committed results/ only.
 
-    python make_figures.py                     # defaults below
-    python make_figures.py --runs results/training --results results \
-        --figures ../report/figures --tables ../report/tables
+    python make_figures.py --results results --out ../report
 
-Each figure is drawn only if its inputs exist; the names written are printed
-and returned. Every number in the table comes from results/*/metrics.csv.
+Writes <out>/figures/{trajectories,delay_sweep,training_curves}.pdf, the data
+behind each plot as <out>/figures/data/<figure>.csv, and <out>/tables/metrics.tex.
+The deployed actor's label is read from results/selection/chosen.txt.
 """
 import argparse
+import math
 import re
 from pathlib import Path
 
 import matplotlib
-import matplotlib.ticker
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-# Validated categorical palette (fixed per entity, never cycled).
-# Narrow-box variants share their algorithm's hue and are told apart by a dashed line and the legend.
-COLORS = {'ddpg': '#257de0', 'sac': '#f47230', 'lqr': '#00b894', 'zero': '#f2a600', 'random': '#ee7fac',
-          'sac_theta0.5': '#6a4ce2', 'ddpg_narrow': '#257de0', 'sac_narrow': '#f47230'}
-NAMES = {'zero': 'Zero', 'random': 'Random', 'lqr': 'LQR', 'ddpg': 'DDPG', 'sac': 'SAC',
-         'ddpg_narrow': 'DDPG', 'sac_narrow': r'SAC ($\theta$ weight 0.05)',
-         'sac_theta0.5': r'SAC ($\theta$ weight 0.5)'}
+from evaluate import select_actor  # noqa: E402
+
+# Categorical slots 1-3 of the validated reference palette, fixed per controller.
+# Contrast vs white is below 3:1 for slots 2-3, so every figure also carries a
+# legend, a distinct line style per controller and its data CSV.
+COLORS = {'baseline': '#257de0', 'sac_nodelay': '#f47230', 'sac_delay': '#00b894'}
+STYLES = {'baseline': '-', 'sac_nodelay': '--', 'sac_delay': '-'}
+NAMES = {'baseline': 'Energy swing-up + LQR (retuned)', 'sac_nodelay': 'SAC, trained without delay',
+         'sac_delay': 'SAC, trained with 0-40 ms delay'}
+GROUPS = ('baseline', 'sac_nodelay', 'sac_delay')
+TRAJ_DELAYS = (0, 20, 40, 60)
+TABLE_DELAYS = (0, 20, 40, 60)
+INK, GRID = '#333333', '#e6e6e6'
+
+plt.rcParams.update({'font.size': 8, 'axes.edgecolor': '#999999', 'axes.labelcolor': INK, 'xtick.color': INK,
+                     'ytick.color': INK, 'axes.grid': True, 'grid.color': GRID, 'grid.linewidth': 0.6,
+                     'axes.spines.top': False, 'axes.spines.right': False, 'legend.frameon': False,
+                     'lines.linewidth': 1.4})
 
 
-def _style(label):
-    return '--' if 'narrow' in label else '-'
-CONDITIONS = [('main', 'Nominal reset, 30 seeds'), ('clip10', r'Nominal reset, $\pm$10 V clip'),
-              ('catch', 'Catch-box starts'), ('handover', 'Swing-up hand-over states'), ('ablation', r'Reward ablation ($\theta$ weight)')]
-TEXT2 = '#666666'
-
-plt.rcParams.update({'font.size': 8, 'axes.spines.top': False, 'axes.spines.right': False,
-                     'axes.edgecolor': TEXT2, 'axes.grid': True, 'grid.color': '#e6e6e6',
-                     'grid.linewidth': 0.6, 'lines.linewidth': 1.4, 'legend.frameon': False,
-                     'savefig.bbox': 'tight'})
+def _group(label):
+    return re.sub(r'_s\d+$', '', label)
 
 
-def _seed_curves(runs, prefix):
-    """{seed_dir: eval_log df} for runs/<prefix>_s<N>."""
-    out = {}
-    for d in sorted(runs.glob(f'{prefix}_s[0-9]*')):
-        f = d / 'eval_log.csv'
-        if f.exists() and f.stat().st_size > 0:
-            df = pd.read_csv(f)
-            if len(df):
-                out[d.name] = df
-    return out
+def _save(fig, out, name, data):
+    (out / 'data').mkdir(parents=True, exist_ok=True)
+    fig.savefig(out / f'{name}.pdf', bbox_inches='tight')
+    plt.close(fig)
+    data.to_csv(out / 'data' / f'{name}.csv', index=False)
+    return f'{name}.pdf'
 
 
-def _band(ax, curves, col, color, label, style='-'):
-    """Mean across seeds with a min-max band, on the steps all seeds share."""
-    n = min(len(c) for c in curves.values())
-    steps = list(curves.values())[0]['step'].to_numpy()[:n]
-    ys = np.stack([c[col].to_numpy()[:n] for c in curves.values()])
-    ax.plot(steps, ys.mean(0), style, color=color, label=f'{label} (n={len(curves)})')
-    ax.fill_between(steps, ys.min(0), ys.max(0), color=color, alpha=0.15, linewidth=0)
+def trajectory_labels(sweep, deployed):
+    per_seed = pd.read_csv(sweep / 'summary_per_seed.csv')
+    return {'baseline': 'baseline', 'sac_nodelay': select_actor(per_seed, group='sac_nodelay'), 'sac_delay': deployed}
 
 
-def training_curves(runs, out):
-    groups = [(a, _seed_curves(runs, a)) for a in ('ddpg', 'sac')]
-    groups = [(a, c) for a, c in groups if c]
-    if not groups:
-        return False
-    wide = [(a, _seed_curves(runs / 'wide', a)) for a in ('ddpg', 'sac')]
-    base = [(a, _seed_curves(runs / 'k1_baseline', a)) for a in ('ddpg', 'sac')]
-    up = {'ddpg': 'DDPG', 'sac': 'SAC'}
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.1))
-    for a, c in groups:
-        for ax, col in ((ax1, 'mean_return'), (ax2, 'mean_survival_s')):
-            _band(ax, c, col, COLORS[a], up[a] + ' catch box, k=10')
-    for a, c in wide:
-        if c:
-            for ax, col in ((ax1, 'mean_return'), (ax2, 'mean_survival_s')):
-                _band(ax, c, col, COLORS[a], up[a] + ' wide box, k=10', style='--')
-    for a, c in base:
-        if c:
-            _band(ax2, c, 'mean_survival_s', COLORS[a], up[a] + ' catch box, k=1 (pre-fix)', style=':')
-    ax1.set(xlabel='environment steps (2 ms each)', ylabel='eval return (5 episodes)', yscale='symlog')
-    ax2.set(xlabel='environment steps (2 ms each)', ylabel='eval survival [s]', ylim=(0, 10.5))
+def trajectories(sweep, deployed, out):
+    labels = trajectory_labels(sweep, deployed)
+    fig, axes = plt.subplots(2, len(TRAJ_DELAYS), figsize=(7.0, 3.4), sharex=True, sharey='row')
+    frames = []
+    for j, d in enumerate(TRAJ_DELAYS):
+        for group in GROUPS:
+            path = sweep / f'traj_{labels[group]}_{d}ms.csv'
+            if not path.exists():
+                continue
+            tr = pd.read_csv(path)
+            kw = dict(color=COLORS[group], ls=STYLES[group], label=NAMES[group])
+            axes[0, j].plot(tr.t, np.degrees(tr.alpha), **kw)
+            axes[1, j].plot(tr.t, tr.voltage_applied, lw=0.9, **kw)
+            frames.append(tr[['t', 'alpha', 'voltage_applied']].assign(controller=labels[group], group=group,
+                                                                        delay_ms=d))
+        axes[0, j].set_title(f'{d} ms delay', color=INK)
+        axes[1, j].set_xlabel('time [s]')
+    axes[0, 0].set_ylabel(r'pendulum angle $\alpha$ [deg]')
+    axes[1, 0].set_ylabel('applied voltage [V]')
+    axes[0, 0].set_yticks([-180, -90, 0, 90, 180])
+    handles, names = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, names, loc='lower center', ncol=3, bbox_to_anchor=(0.5, -0.04))
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    return _save(fig, out, 'trajectories', pd.concat(frames, ignore_index=True))
+
+
+def sweep_data(sweep):
+    per_seed = pd.read_csv(sweep / 'summary_per_seed.csv')
+    per_seed['group'] = per_seed.controller.map(_group)
+    g = per_seed.groupby(['group', 'delay_ms'])
+    data = g.agg(success_mean=('success', 'mean'), success_std=('success', lambda s: s.std(ddof=0)),
+                 t_up_mean=('time_to_upright_s', 'mean'), t_up_std=('time_to_upright_s', lambda s: s.std(ddof=0)),
+                 n_seeds=('controller', 'nunique')).reset_index()
+    return data
+
+
+def delay_sweep(sweep, out):
+    data = sweep_data(sweep)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.6))
+    for group in GROUPS:
+        d = data[data.group == group].sort_values('delay_ms')
+        if d.empty:
+            continue
+        kw = dict(color=COLORS[group], ls=STYLES[group], marker='o', ms=4, label=NAMES[group])
+        ax1.plot(d.delay_ms, 100 * d.success_mean, **kw)
+        ax2.plot(d.delay_ms, d.t_up_mean, **kw)
+        if d.n_seeds.max() > 1:
+            ax1.fill_between(d.delay_ms, 100 * (d.success_mean - d.success_std),
+                             100 * (d.success_mean + d.success_std), color=COLORS[group], alpha=0.15, lw=0)
+            ax2.fill_between(d.delay_ms, d.t_up_mean - d.t_up_std, d.t_up_mean + d.t_up_std,
+                             color=COLORS[group], alpha=0.15, lw=0)
     for ax in (ax1, ax2):
-        ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f'{v / 1000:.0f}k'))
-    handles, labels = ax2.get_legend_handles_labels()
-    fig.legend(handles, labels, ncol=3, loc='upper center', bbox_to_anchor=(0.5, -0.1))
-    fig.savefig(out)
-    plt.close(fig)
-    return True
+        ax.axvspan(40, data.delay_ms.max() + 2, color='#f2f2f2', lw=0, zorder=0)
+        ax.set_xlabel('loop delay [ms]  (shaded: beyond the 0-40 ms training range)')
+    ax1.set_ylabel('success rate [%]')
+    ax1.set_ylim(-3, 103)
+    ax2.set_ylabel('time to upright [s] (successful runs)')
+    handles, names = ax1.get_legend_handles_labels()
+    fig.legend(handles, names, loc='lower center', ncol=3, bbox_to_anchor=(0.5, -0.1))
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    return _save(fig, out, 'delay_sweep', data)
 
 
-def _trajs(folder, labels):
-    return {lab: pd.read_csv(folder / f'traj_{lab}.csv') for lab in labels if (folder / f'traj_{lab}.csv').exists()}
+def training_data(training):
+    frames = []
+    for run in sorted(p for p in training.iterdir() if p.is_dir() and (p / 'eval_log.csv').exists()):
+        group = _group(run.name)
+        if group not in GROUPS:
+            continue
+        log = pd.read_csv(run / 'eval_log.csv')
+        frames.append(log.groupby('step', as_index=False)[['mean_return', 'success_rate']].mean()
+                      .assign(group=group, run=run.name))
+    return pd.concat(frames, ignore_index=True)
 
 
-def _traj_figure(trajs, out, rows=(('alpha', r'$\alpha$ [deg]', True), ('theta', r'$\theta$ [deg]', True),
-                                   ('voltage', 'voltage [V]', False))):
-    if not trajs:
-        return False
-    fig, axes = plt.subplots(len(rows), 1, figsize=(7.0, 1.05 * len(rows)), sharex=True)
-    for ax, (col, ylabel, deg) in zip(np.atleast_1d(axes), rows):
-        for lab, df in trajs.items():
-            y = np.degrees(df[col]) if deg else df[col]
-            ax.plot(df['t'], y, _style(lab), color=COLORS.get(lab, TEXT2), label=NAMES.get(lab, lab),
-                    linewidth=1.1)
-        ax.set_ylabel(ylabel)
-    np.atleast_1d(axes)[0].legend(ncol=4, loc='lower center', bbox_to_anchor=(0.5, 1.0))
-    np.atleast_1d(axes)[-1].set_xlabel('time [s]')
-    fig.savefig(out)
-    plt.close(fig)
-    return True
+def training_curves(training, out):
+    data = training_data(training)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.4))
+    for group in GROUPS[1:]:
+        d = data[data.group == group]
+        if d.empty:
+            continue
+        stats = d.groupby('step').agg(r=('mean_return', 'mean'), r_sd=('mean_return', lambda s: s.std(ddof=0)),
+                                      s=('success_rate', 'mean'), s_sd=('success_rate', lambda s: s.std(ddof=0)))
+        kw = dict(color=COLORS[group], ls=STYLES[group], label=NAMES[group] + f' ({d.run.nunique()} seeds)')
+        ax1.plot(stats.index / 1e3, stats.r, **kw)
+        ax1.fill_between(stats.index / 1e3, stats.r - stats.r_sd, stats.r + stats.r_sd, color=COLORS[group],
+                         alpha=0.15, lw=0)
+        ax2.plot(stats.index / 1e3, 100 * stats.s, **kw)
+        ax2.fill_between(stats.index / 1e3, 100 * (stats.s - stats.s_sd), 100 * (stats.s + stats.s_sd),
+                         color=COLORS[group], alpha=0.15, lw=0)
+    ax1.set_ylabel('eval return (mean over eval delays)')
+    ax2.set_ylabel('eval success [%]')
+    ax2.set_ylim(-3, 103)
+    for ax in (ax1, ax2):
+        ax.set_xlabel('training decisions [thousands]  (20 ms each)')
+    handles, names = ax1.get_legend_handles_labels()
+    fig.legend(handles, names, loc='lower center', ncol=2, bbox_to_anchor=(0.5, -0.1))
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    return _save(fig, out, 'training_curves', data)
 
 
-def ablation_figure(folder, out):
-    """Arm angle theta(t) on eval seed 100 for every training seed of each reward."""
-    files = sorted(folder.glob('traj_sac*_s[0-9]*.csv'))
-    if not files:
-        return False
-    fig, ax = plt.subplots(figsize=(7.0, 1.6))
-    styles = ['-', '--', ':']
-    for f in files:
-        label = f.stem[len('traj_'):]
-        method, seed = re.match(r'(.*)_s(\d+)$', label).groups()
-        df = pd.read_csv(f)
-        ax.plot(df['t'], np.degrees(df['theta']), styles[int(seed) % 3], color=COLORS.get(method, TEXT2),
-                label=f'{NAMES.get(method, method)}, seed {seed}', linewidth=1.1)
-    ax.set(xlabel='time [s]', ylabel=r'$\theta$ [deg]')
-    ax.legend(ncol=3, loc='upper center', bbox_to_anchor=(0.5, -0.28))
-    fig.savefig(out)
-    plt.close(fig)
-    return True
+def metrics_table(summary, delays=TABLE_DELAYS):
+    def cell(row):
+        if row is None:
+            return '--'
+        t = '--' if row.time_to_upright_s is None or math.isnan(row.time_to_upright_s) else \
+            f'{row.time_to_upright_s:.2f}'
+        return f'{100 * row.success:.0f} / {t}'
 
-
-def swingup_figure(folder, out):
-    files = [(a, folder / f'{a}_s0.csv') for a in ('ddpg', 'sac')]
-    files = [(a, f) for a, f in files if f.exists()]
-    if not files:
-        return False
-    frames = {a: pd.read_csv(f) for a, f in files}
-    ends = [d['server_time_s'][d['mode'] == 'balance'] for d in frames.values()]
-    ends = [e.iloc[-1] for e in ends if len(e)]
-    t_end = max(ends) + 0.5 if ends else None     # swing, hand-over and the fall; not the free spin after
-    fig, axes = plt.subplots(3, 1, figsize=(7.0, 2.7), sharex=True)
-    for a, df in frames.items():
-        if t_end is not None:
-            df = df[df['server_time_s'] <= t_end].reset_index(drop=True)
-        t = df['server_time_s']
-        alpha = np.degrees(np.angle(np.exp(1j * df['alpha'])))
-        alpha[np.abs(np.diff(alpha, prepend=alpha[0])) > 180] = np.nan   # break lines at the wrap
-        axes[0].plot(t, alpha, color=COLORS[a], label=NAMES[a], linewidth=1.0)
-        axes[1].plot(t, np.degrees(df['theta']), color=COLORS[a], linewidth=1.0)
-        axes[2].plot(t, df['applied_voltage'], color=COLORS[a], linewidth=0.8)
-        caught = df.index[df['mode'] == 'balance']
-        if len(caught):
-            axes[0].axvline(t[caught[0]], color=COLORS[a], linestyle=':', linewidth=1.0)
-    axes[0].set_ylabel(r'$\alpha$ [deg]')
-    axes[1].set_ylabel(r'$\theta$ [deg]')
-    axes[2].set_ylabel('applied voltage [V]')
-    axes[2].set_xlabel('time [s] (dotted: hand-over to learned policy)')
-    axes[0].legend(loc='upper right')
-    fig.savefig(out)
-    plt.close(fig)
-    return True
-
-
-def _pm(series, fmt='{:.2f}'):
-    s = series.astype(float)
-    std = s.std() if len(s) > 1 else 0.0
-    return f'{fmt.format(s.mean())} $\\pm$ {fmt.format(std)}'
-
-
-def metrics_table(frames):
-    """frames: {condition: per-episode metrics df} -> LaTeX tabular string."""
-    lines = [r'\begin{tabular}{lrrrrrr}', r'\hline',
-             r'Controller & Success & Survival [s] & Return & RMS $\alpha$ [deg] & RMS $\theta$ [deg] & RMS V \\',
-             r'\hline']
-    titles = dict(CONDITIONS)
-    for cond, df in frames.items():
-        lines.append(rf'\multicolumn{{7}}{{l}}{{\textit{{{titles.get(cond, cond)}}}}} \\')
-        method = df['controller'].map(lambda c: re.sub(r'_s\d+$', '', c))   # pool training seeds
-        for ctrl, g in df.groupby(method, sort=False):
-            succ = f'{100 * g["success"].astype(float).mean():.0f}\\%'
-            lines.append(' & '.join([NAMES.get(ctrl, ctrl), succ, _pm(g['survival_s']), _pm(g['return']),
-                                     _pm(g['rms_alpha_deg']), _pm(g['rms_theta_deg']),
-                                     _pm(g['rms_voltage'])]) + r' \\')
-    lines += [r'\hline', r'\end{tabular}', '']
-    return '\n'.join(lines)
+    lines = [r'\begin{tabular}{l' + 'c' * len(delays) + '}', r'\toprule',
+             'Controller & ' + ' & '.join(f'{d} ms' for d in delays) + r' \\', r'\midrule']
+    for group in GROUPS:
+        rows = summary[summary.group == group]
+        if rows.empty:
+            continue
+        cells = []
+        for d in delays:
+            r = rows[rows.delay_ms == d]
+            cells.append(cell(None if r.empty else r.iloc[0]))
+        lines.append(NAMES[group].replace('Energy swing-up + LQR (retuned)', 'Baseline (energy + LQR)')
+                     + ' & ' + ' & '.join(cells) + r' \\')
+    lines += [r'\bottomrule', r'\end{tabular}']
+    return '\n'.join(lines) + '\n'
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--runs', type=Path, default=HERE / 'results' / 'training',
-                    help='eval_log.csv per run (results/training is the committed archive of runs/)')
-    ap.add_argument('--results', type=Path, default=HERE / 'results')
-    ap.add_argument('--figures', type=Path, default=HERE.parent / 'report' / 'figures')
-    ap.add_argument('--tables', type=Path, default=HERE.parent / 'report' / 'tables')
+    here = Path(__file__).resolve().parent
+    ap.add_argument('--results', type=Path, default=here / 'results')
+    ap.add_argument('--out', type=Path, default=here.parent / 'report')
     args = ap.parse_args(argv)
-    args.figures.mkdir(parents=True, exist_ok=True)
-    args.tables.mkdir(parents=True, exist_ok=True)
-    made = []
-    if training_curves(args.runs, args.figures / 'training_curves.pdf'):
-        made.append('training_curves.pdf')
-    main_dir = args.results / 'main'
-    if _traj_figure(_trajs(main_dir, ['lqr', 'ddpg', 'sac', 'ddpg_narrow', 'sac_narrow', 'zero', 'random']), args.figures / 'trajectories.pdf'):
-        made.append('trajectories.pdf')
-    if ablation_figure(args.results / 'ablation', args.figures / 'ablation.pdf'):
-        made.append('ablation.pdf')
-    if swingup_figure(args.results / 'swingup', args.figures / 'swingup_sim.pdf'):
-        made.append('swingup_sim.pdf')
-    frames = {c: pd.read_csv(args.results / c / 'metrics.csv') for c, _ in CONDITIONS
-              if (args.results / c / 'metrics.csv').exists()}
-    if frames:
-        (args.tables / 'metrics.tex').write_text(metrics_table(frames))
-        made.append('metrics.tex')
-    print('wrote:', ', '.join(made) or 'nothing (no inputs found)')
+    sweep, figs, tables = args.results / 'sweep', args.out / 'figures', args.out / 'tables'
+    figs.mkdir(parents=True, exist_ok=True)
+    tables.mkdir(parents=True, exist_ok=True)
+    deployed = (args.results / 'selection' / 'chosen.txt').read_text().splitlines()[0].strip()
+    made = [trajectories(sweep, deployed, figs), delay_sweep(sweep, figs),
+            training_curves(args.results / 'training', figs)]
+    (tables / 'metrics.tex').write_text(metrics_table(pd.read_csv(sweep / 'summary.csv')))
+    made.append('metrics.tex')
+    print('wrote', ', '.join(made))
     return made
 
 
