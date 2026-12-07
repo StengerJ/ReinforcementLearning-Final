@@ -29,7 +29,7 @@ NAMES = {'baseline': 'Energy swing-up + LQR (retuned)', 'sac_nodelay': 'SAC, tra
          'sac_delay': 'SAC, trained with 0-40 ms delay'}
 GROUPS = ('baseline', 'sac_nodelay', 'sac_delay')
 TRAJ_DELAYS = (0, 20, 40, 60)
-TABLE_DELAYS = (0, 20, 40, 60)
+TABLE_DELAYS = (0, 10, 20, 30, 40, 60)
 INK, GRID = '#333333', '#e6e6e6'
 
 plt.rcParams.update({'font.size': 8, 'axes.edgecolor': '#999999', 'axes.labelcolor': INK, 'xtick.color': INK,
@@ -81,40 +81,41 @@ def trajectories(sweep, deployed, out):
     return _save(fig, out, 'trajectories', pd.concat(frames, ignore_index=True))
 
 
-def sweep_data(sweep):
+def sweep_data(sweep, deployed):
     per_seed = pd.read_csv(sweep / 'summary_per_seed.csv')
     per_seed['group'] = per_seed.controller.map(_group)
-    g = per_seed.groupby(['group', 'delay_ms'])
-    data = g.agg(success_mean=('success', 'mean'), success_std=('success', lambda s: s.std(ddof=0)),
-                 t_up_mean=('time_to_upright_s', 'mean'), t_up_std=('time_to_upright_s', lambda s: s.std(ddof=0)),
-                 n_seeds=('controller', 'nunique')).reset_index()
-    return data
+    per_seed['deployed'] = per_seed.controller == deployed
+    return per_seed[['controller', 'group', 'delay_ms', 'success', 'time_to_upright_s', 'deployed']]
 
 
-def delay_sweep(sweep, out):
-    data = sweep_data(sweep)
+def delay_sweep(sweep, deployed, out):
+    """One line per trained seed: the delay-trained seeds are bimodal, so a mean +- std band would mislead."""
+    data = sweep_data(sweep, deployed)
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.6))
     for group in GROUPS:
-        d = data[data.group == group].sort_values('delay_ms')
-        if d.empty:
-            continue
-        kw = dict(color=COLORS[group], ls=STYLES[group], marker='o', ms=4, label=NAMES[group])
-        ax1.plot(d.delay_ms, 100 * d.success_mean, **kw)
-        ax2.plot(d.delay_ms, d.t_up_mean, **kw)
-        if d.n_seeds.max() > 1:
-            ax1.fill_between(d.delay_ms, 100 * (d.success_mean - d.success_std),
-                             100 * (d.success_mean + d.success_std), color=COLORS[group], alpha=0.15, lw=0)
-            ax2.fill_between(d.delay_ms, d.t_up_mean - d.t_up_std, d.t_up_mean + d.t_up_std,
-                             color=COLORS[group], alpha=0.15, lw=0)
+        g = data[data.group == group]
+        labelled = False
+        for label, d in g.groupby('controller'):
+            d = d.sort_values('delay_ms')
+            main = group == 'baseline' or label == deployed
+            name = NAMES[group] + (' (deployed seed)' if label == deployed else '')
+            kw = dict(color=COLORS[group], ls=STYLES[group], marker='o', ms=4 if main else 2.5,
+                      lw=1.6 if main else 0.9, alpha=1.0 if main else 0.6)
+            show = main or not labelled
+            ax1.plot(d.delay_ms, 100 * d.success, label=(name if main else NAMES[group] + (' (other seeds)' if deployed in set(g.controller) else ' (each seed)'))
+                     if show else None, **kw)
+            ax2.plot(d.delay_ms, d.time_to_upright_s, **kw)
+            labelled = labelled or not main
     for ax in (ax1, ax2):
         ax.axvspan(40, data.delay_ms.max() + 2, color='#f2f2f2', lw=0, zorder=0)
-        ax.set_xlabel('loop delay [ms]  (shaded: beyond the 0-40 ms training range)')
+        ax.set_xlabel('loop delay [ms]')
+        ax.set_xticks(sorted(data.delay_ms.unique()))
     ax1.set_ylabel('success rate [%]')
     ax1.set_ylim(-3, 103)
-    ax2.set_ylabel('time to upright [s] (successful runs)')
+    ax2.set_ylabel('time to upright [s]')
     handles, names = ax1.get_legend_handles_labels()
-    fig.legend(handles, names, loc='lower center', ncol=3, bbox_to_anchor=(0.5, -0.1))
-    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    fig.legend(handles, names, loc='lower center', ncol=2, bbox_to_anchor=(0.5, -0.12))
+    fig.tight_layout(rect=(0, 0.1, 1, 1))
     return _save(fig, out, 'delay_sweep', data)
 
 
@@ -135,29 +136,23 @@ def training_curves(training, out):
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.4))
     for group in GROUPS[1:]:
         d = data[data.group == group]
-        if d.empty:
-            continue
-        stats = d.groupby('step').agg(r=('mean_return', 'mean'), r_sd=('mean_return', lambda s: s.std(ddof=0)),
-                                      s=('success_rate', 'mean'), s_sd=('success_rate', lambda s: s.std(ddof=0)))
-        kw = dict(color=COLORS[group], ls=STYLES[group], label=NAMES[group] + f' ({d.run.nunique()} seeds)')
-        ax1.plot(stats.index / 1e3, stats.r, **kw)
-        ax1.fill_between(stats.index / 1e3, stats.r - stats.r_sd, stats.r + stats.r_sd, color=COLORS[group],
-                         alpha=0.15, lw=0)
-        ax2.plot(stats.index / 1e3, 100 * stats.s, **kw)
-        ax2.fill_between(stats.index / 1e3, 100 * (stats.s - stats.s_sd), 100 * (stats.s + stats.s_sd),
-                         color=COLORS[group], alpha=0.15, lw=0)
-    ax1.set_ylabel('eval return (mean over eval delays)')
+        for i, (run, r) in enumerate(d.groupby('run')):
+            kw = dict(color=COLORS[group], ls=STYLES[group], lw=1.1,
+                      label=NAMES[group] + f' ({d.run.nunique()} seeds)' if i == 0 else None)
+            ax1.plot(r.step / 1e3, r.mean_return, **kw)
+            ax2.plot(r.step / 1e3, 100 * r.success_rate, **kw)
+    ax1.set_ylabel('eval return')
     ax2.set_ylabel('eval success [%]')
     ax2.set_ylim(-3, 103)
     for ax in (ax1, ax2):
-        ax.set_xlabel('training decisions [thousands]  (20 ms each)')
+        ax.set_xlabel('training decisions [thousands]')
     handles, names = ax1.get_legend_handles_labels()
     fig.legend(handles, names, loc='lower center', ncol=2, bbox_to_anchor=(0.5, -0.1))
     fig.tight_layout(rect=(0, 0.07, 1, 1))
     return _save(fig, out, 'training_curves', data)
 
 
-def metrics_table(summary, delays=TABLE_DELAYS):
+def metrics_table(summary, delays=TABLE_DELAYS, per_seed=None, deployed=None):
     def cell(row):
         if row is None:
             return '--'
@@ -177,6 +172,11 @@ def metrics_table(summary, delays=TABLE_DELAYS):
             cells.append(cell(None if r.empty else r.iloc[0]))
         lines.append(NAMES[group].replace('Energy swing-up + LQR (retuned)', 'Baseline (energy + LQR)')
                      + ' & ' + ' & '.join(cells) + r' \\')
+    if per_seed is not None and deployed is not None:
+        rows = per_seed[per_seed.controller == deployed]
+        cells = [cell(None if rows[rows.delay_ms == d].empty else rows[rows.delay_ms == d].iloc[0]) for d in delays]
+        name = deployed.replace('_', r'\_')
+        lines.append(rf'\quad deployed seed ({name}) & ' + ' & '.join(cells) + r' \\')
     lines += [r'\bottomrule', r'\end{tabular}']
     return '\n'.join(lines) + '\n'
 
@@ -191,9 +191,11 @@ def main(argv=None):
     figs.mkdir(parents=True, exist_ok=True)
     tables.mkdir(parents=True, exist_ok=True)
     deployed = (args.results / 'selection' / 'chosen.txt').read_text().splitlines()[0].strip()
-    made = [trajectories(sweep, deployed, figs), delay_sweep(sweep, figs),
+    made = [trajectories(sweep, deployed, figs), delay_sweep(sweep, deployed, figs),
             training_curves(args.results / 'training', figs)]
-    (tables / 'metrics.tex').write_text(metrics_table(pd.read_csv(sweep / 'summary.csv')))
+    (tables / 'metrics.tex').write_text(metrics_table(pd.read_csv(sweep / 'summary.csv'),
+                                                     per_seed=pd.read_csv(sweep / 'summary_per_seed.csv'),
+                                                     deployed=deployed))
     made.append('metrics.tex')
     print('wrote', ', '.join(made))
     return made

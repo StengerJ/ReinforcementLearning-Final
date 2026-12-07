@@ -1,0 +1,4 @@
+sac_delay_s0
+Selection rule (spec): the sac_delay seed with the highest success rate over delays 0-40 ms on selection seeds 2000-2029, ties broken by mean time to upright.
+sac_delay_s0: 100% at every delay 0-40 ms; sac_delay_s1 and sac_delay_s2: 0% (never learned to swing up).
+Deployed: runs/sac_delay_s0/best_actor.json -> models/sac_actor.json, best_checkpoint.pt -> models/sac_checkpoint.pt

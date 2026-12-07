@@ -61,11 +61,25 @@ def test_metrics_table_formats_cells():
     assert '97 / 1.42' in tex and '100 / 1.76' in tex and r'0 / --' in tex
 
 
-def test_sweep_data_has_seed_spread_for_sac_groups(tmp_path):
+def test_sweep_data_is_per_seed_and_marks_the_deployed_actor(tmp_path):
     fake_results(tmp_path / 'results')
     make_figures.main(['--results', str(tmp_path / 'results'), '--out', str(tmp_path / 'report')])
     data = pd.read_csv(tmp_path / 'report' / 'figures' / 'data' / 'delay_sweep.csv')
-    assert {'group', 'delay_ms', 'success_mean', 'success_std', 'n_seeds'} <= set(data.columns)
-    row = data[(data.group == 'sac_nodelay') & (data.delay_ms == 0)].iloc[0]
-    assert row.n_seeds == 2 and row.success_mean == 1.0
-    assert data[data.group == 'baseline'].n_seeds.max() == 1
+    assert {'controller', 'group', 'delay_ms', 'success', 'time_to_upright_s', 'deployed'} <= set(data.columns)
+    assert len(data) == len(LABELS) * len(DELAYS)
+    assert set(data[data.deployed].controller) == {'sac_delay_s1'}
+
+
+def test_metrics_table_adds_a_row_for_the_deployed_seed():
+    summary = pd.DataFrame([dict(group='sac_delay', delay_ms=0, success=1 / 3, time_to_upright_s=0.55)])
+    per_seed = pd.DataFrame([dict(controller='sac_delay_s0', delay_ms=0, success=1.0, time_to_upright_s=0.55),
+                             dict(controller='sac_delay_s1', delay_ms=0, success=0.0, time_to_upright_s=math.nan)])
+    tex = make_figures.metrics_table(summary, delays=(0,), per_seed=per_seed, deployed='sac_delay_s0')
+    assert '33 / 0.55' in tex
+    assert 'deployed seed' in tex and '100 / 0.55' in tex
+
+
+def test_training_data_keeps_each_seed(tmp_path):
+    fake_results(tmp_path / 'results')
+    data = make_figures.training_data(tmp_path / 'results' / 'training')
+    assert data.run.nunique() == 4 and set(data.group) == {'sac_nodelay', 'sac_delay'}
