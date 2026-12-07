@@ -93,3 +93,10 @@ def test_supplied_carter_constants_fail_at_zero_delay():
     from rl.controllers import CARTER
     from rl.episode import episode_metrics
     assert not episode_metrics(run_episode(BaselineController(**CARTER), 2000, 0))['success']
+
+
+def test_baseline_gate_survives_small_delay():
+    """The retuned baseline is not a knife edge: it still catches at 4 ms of loop delay (selection seeds)."""
+    from rl.episode import episode_metrics
+    wins = [episode_metrics(run_episode(BaselineController(**BASELINE), s, 2))['success'] for s in range(2000, 2010)]
+    assert sum(wins) >= 9

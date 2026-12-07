@@ -31,8 +31,10 @@ NOMINAL_DT = 1.0 / 500
 CARTER = dict(target_energy=0.03, mu=38.0, swing_limit=37.5)
 # Retuned so the pendulum arrives slowly enough for LQR to catch it inside the arm
 # limit: with CARTER every selection start fails at 0 ms (results/baseline_tuning.csv;
-# best row of the grid on selection seeds 2000-2029, 30/30 caught, 1.49 s mean).
-BASELINE = dict(target_energy=0.0075, mu=20.0, swing_limit=10.0)
+# top row of the robust ranking on selection seeds 2000-2029: 30/30 caught at 0, 2 and
+# 4 ms of delay, 1.76 s mean time to upright at 0 ms).
+
+BASELINE = dict(target_energy=0.0075, mu=10.0, swing_limit=10.0)
 
 
 def wrap(angle):
