@@ -42,7 +42,6 @@ the server's latched 15 V → 10 V limit, and a FIFO command delay. Training use
 - Success: |α| ≤ 10° reached, then |α| ≤ 20° held until the episode ends, with no
   termination. Time to upright: the start of that final within-20° stretch.
 - Hardware client: stdlib only. 0 V and stop when |θ| > π at any time.
-- Every commit message ends with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Run tests from `QUBE_RL_student/`: `python -m pytest -q`.
 
 ## Review Focus
