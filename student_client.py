@@ -26,10 +26,11 @@ from qube_connection import QubeConnection
 from qube_controllers import BASELINE, FEATURE_ORDER, BaselineController, SacController
 from pure_policy import PurePolicy
 
-SERVER_IP = '10.50.3.114'
+SERVER_IP = '10.55.14.67'
 PORT = 5005
 DURATION_S = 30
 ARM_LIMIT = math.pi
+PERIOD_S = 0.002          # one packet per 2 ms; the server samples the encoders when a packet arrives
 MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'client_models', 'sac_actor.json')
 COLUMNS = ('client_elapsed_s', 'sample_id', 'server_time_s', 'theta', 'theta_dot', 'alpha', 'alpha_dot',
            'action', 'voltage_sent', 'applied_voltage', 'voltage_limit', 'command_age_s', 'new_sample')
@@ -70,8 +71,12 @@ def main(argv=None):
     print('Starting %s from hanging down. Ctrl+C stops the client.' % name, flush=True)
     try:
         with QubeConnection(args.server_ip, args.port) as qube:
-            start = time.perf_counter()
+            start = tick = time.perf_counter()
             while time.perf_counter() - start < args.duration:
+                # Busy-wait, so the helper never has to sleep: Windows Python < 3.11 turns a 2 ms sleep into ~16 ms.
+                while time.perf_counter() < tick:
+                    pass
+                tick = time.perf_counter() + PERIOD_S
                 state = qube.receive()
                 m = dict(theta=state['theta'], theta_dot=state['theta_dot'], alpha=state['alpha'],
                          alpha_dot=state['alpha_dot'], voltage_limit=state['voltage_limit'],
@@ -83,6 +88,9 @@ def main(argv=None):
                 else:
                     voltage = controller.step(m)
                     voltage = max(-m['voltage_limit'], min(m['voltage_limit'], voltage))
+
+                    if time.perf_counter() - start < 3.0:
+                        voltage = 0.0
                 qube.send_voltage(voltage)
                 rows.append((time.perf_counter() - start, state['sample_id'], state['time_s'], m['theta'],
                              m['theta_dot'], m['alpha'], m['alpha_dot'], controller.last_action, voltage,
@@ -98,6 +106,17 @@ def main(argv=None):
                 writer.writerow(COLUMNS)
                 writer.writerows(rows)
             print('Saved %d rows to %s.' % (len(rows), log_name), flush=True)
+        if len(rows) > 1:
+            gaps = sorted(b[0] - a[0] for a, b in zip(rows, rows[1:]))
+            print('Loop period: median %.2f ms, 99th percentile %.2f ms (target %.0f ms).'
+                  % (1e3 * gaps[len(gaps) // 2], 1e3 * gaps[int(0.99 * len(gaps))], 1e3 * PERIOD_S), flush=True)
+        fresh = [r for r in rows if r[-1]]     # new_sample rows: what the server actually measured
+        if len(fresh) > 1:
+            gaps = sorted(b[2] - a[2] for a, b in zip(fresh, fresh[1:]))
+            steps = sorted(b[1] - a[1] for a, b in zip(fresh, fresh[1:]))
+            print('Server samples: median %.2f ms apart, 99th percentile %.2f ms, median sample_id step %d.'
+                  % (1e3 * gaps[len(gaps) // 2], 1e3 * gaps[int(0.99 * len(gaps))], steps[len(steps) // 2]),
+                  flush=True)
 
 
 if __name__ == '__main__':

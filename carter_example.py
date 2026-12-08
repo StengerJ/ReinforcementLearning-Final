@@ -4,7 +4,7 @@ import math
 import time
 from qube_connection import QubeConnection, ddt_filter
 
-SERVER_IP = '10.50.3.114'
+SERVER_IP = '10.50.1.116'
 PORT = 5005
 DURATION_S = 120
 NOMINAL_DT = 1.0 / 500
